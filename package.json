@@ -1,6 +1,6 @@
 {
   "name": "omp-fabric",
-  "version": "1.27.2",
+  "version": "1.28.1",
   "description": "A programmable tool and agent runtime for Oh My Pi (OMP)",
   "type": "module",
   "main": "./dist/index.js",
@@ -36,8 +36,9 @@
     "benchmark:codemap": "bun scripts/benchmark-codemap.mjs",
     "benchmark:skill-router": "bun scripts/benchmark-skill-router.mjs",
     "lint:dead": "knip --no-gitignore",
-    "check": "bun run typecheck && bun run build && bun run assert:lazy-graph && bun run test && bun run lint:dead",
+    "check": "bun run typecheck && bun run build && bun run assert:lazy-graph && bun run check:host-imports && bun run test && bun run lint:dead",
     "assert:lazy-graph": "node scripts/assert-lazy-graph-host-free.mjs",
+    "check:host-imports": "bun scripts/check-host-imports.mjs",
     "assert:build-artifacts": "bun scripts/assert-build-artifacts.mjs",
     "prepack": "bun run check"
   },
@@ -78,9 +79,9 @@
     "image": "https://raw.githubusercontent.com/tickernelz/omp-fabric/main/media/banner.svg"
   },
   "dependencies": {
-    "@oh-my-pi/pi-agent-core": "19.1.1",
-    "@oh-my-pi/pi-ai": "19.1.1",
-    "@oh-my-pi/pi-utils": "19.1.1",
+    "@oh-my-pi/pi-agent-core": "19.2.1",
+    "@oh-my-pi/pi-ai": "19.2.1",
+    "@oh-my-pi/pi-utils": "19.2.1",
     "@jitl/quickjs-singlefile-mjs-release-sync": "^0.32.0",
     "@shikijs/langs": "4.4.3",
     "@shikijs/themes": "4.4.3",
@@ -93,15 +94,15 @@
     "yaml": "^2.9.0"
   },
   "peerDependencies": {
-    "@oh-my-pi/pi-coding-agent": ">=18.4.4",
-    "@oh-my-pi/pi-natives": ">=18.4.4",
-    "@oh-my-pi/pi-tui": ">=18.4.4"
+    "@oh-my-pi/pi-coding-agent": ">=19.2.1",
+    "@oh-my-pi/pi-natives": ">=19.2.1",
+    "@oh-my-pi/pi-tui": ">=19.2.1"
   },
   "devDependencies": {
-    "@oh-my-pi/omptype": "19.1.1",
-    "@oh-my-pi/pi-coding-agent": "19.1.1",
-    "@oh-my-pi/pi-natives": "19.1.1",
-    "@oh-my-pi/pi-tui": "19.1.1",
+    "@oh-my-pi/omptype": "19.2.1",
+    "@oh-my-pi/pi-coding-agent": "19.2.1",
+    "@oh-my-pi/pi-natives": "19.2.1",
+    "@oh-my-pi/pi-tui": "19.2.1",
     "@types/cross-spawn": "^6.0.6",
     "@types/node": "^26.1.2",
     "esbuild": "^0.25.12",

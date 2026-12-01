@@ -1,6 +1,8 @@
-import type { Theme, ToolDefinition, ToolRenderResultOptions } from "@oh-my-pi/pi-coding-agent";
+import type { ToolDefinition, ToolRenderResultOptions } from "@oh-my-pi/pi-coding-agent";
 import type { TSchema } from "@oh-my-pi/pi-coding-agent/extensibility/legacy-typebox";
-import { Container, Text, type Component } from "@oh-my-pi/pi-tui";
+import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
+import { Stack, TextBlock } from "./ui/tui/rows.js";
+import { isRows, type Rows } from "./ui/tui/view.js";
 
 type FabricToolDefinition = ToolDefinition<any, any> & {
   promptGuidelines?: readonly string[];
@@ -172,9 +174,6 @@ const rendererStateFor = (key: unknown): FabricRendererState => {
   return created;
 };
 
-const isRenderComponent = (value: unknown): value is Component =>
-  value !== null && typeof value === "object" && typeof Reflect.get(value, "render") === "function";
-
 const previewContext = (
   options: ToolRenderResultOptions,
   state: FabricState,
@@ -193,7 +192,7 @@ const previewContext = (
     args,
     toolCallId: typeof supplied.toolCallId === "string" ? supplied.toolCallId : "fabric_exec",
     invalidate: typeof supplied.invalidate === "function" ? supplied.invalidate as () => void : () => undefined,
-    lastComponent: isRenderComponent(supplied.lastComponent) ? supplied.lastComponent : undefined,
+    lastComponent: isRows(supplied.lastComponent) ? supplied.lastComponent : undefined,
     state: supplied.state && typeof supplied.state === "object" ? supplied.state as FabricRendererState : rendererState,
     cwd: typeof supplied.cwd === "string" ? supplied.cwd : state.cwd ?? process.cwd(),
     executionStarted,
@@ -217,8 +216,9 @@ export const createFabricExecTool = (
     label: "Fabric",
     readsSkillUris: true,
     mergeCallAndResult: true,
+    loadMode: "essential",
     description:
-      "Execute type-checked TypeScript through Fabric's configured executor for OMP tools, MCP, Fabric providers, discovery, and extensions. QuickJS is isolated by default; the optional Node/Bun process is an unsafe trusted-code escape hatch. In full code mode, and always in Schema enforce mode, this is the exclusive model tool path. The callable `omp` core surface is exactly `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, and `wait`; `lsp`, `ast_grep`, `ast_edit`, `github`, and `debug` are not reachable from guest code, so use `grep`/`find` plus `bash` for structure-shaped work. MCP servers are reachable as `mcp.<server>.<tool>`; `mcp__<server>_<tool>` names are routed there too.",
+      "Execute type-checked TypeScript through Fabric's configured executor for OMP tools, MCP, Fabric providers, discovery, and extensions. QuickJS is isolated by default; the optional Node/Bun process is an unsafe trusted-code escape hatch. In Schema enforce mode this is the exclusive model tool path; in full code mode it is the path for OMP core tools and hidden captured tools. The callable `omp` core surface is exactly `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`, and `wait`; `lsp`, `ast_grep`, `ast_edit`, `github`, and `debug` are not reachable from guest code, so use `grep`/`find` plus `bash` for structure-shaped work. MCP servers are reachable as `mcp.<server>.<tool>`; `mcp__<server>_<tool>` names are routed there too.",
     promptGuidelines: [
       "Batch independent operations in one `fabric_exec` program (`Promise.all` for parallel, sequential `await` for ordered), not one call per tool; keep dependent/conditional steps sequential. Coalesce non-dependent replacements from one file snapshot into one `omp.edit({path, edits:[...]})`; use `all:true` only for intentional repeated exact anchors. Return only the compact final value; intermediate results stay in the sandbox.",
       "Search before reading: use `omp.grep`/`omp.find` to locate relevant lines, then `omp.read({path, offset, limit})` that range. Escape regex metacharacters, or use `literal:true` for exact punctuated text. Keep fan-out search limits small and widen only on misses. An unbounded `omp.read` returns at most 2000 lines or 50KB and, when truncated, ends with a `Use offset=…` continuation notice.",
@@ -330,15 +330,15 @@ export const createFabricExecTool = (
         // Session-wide memo keyed by the program string: the same hint serves
         // the live card, the activity feed, and compaction intent.
         const title = display?.name?.trim() || fabricExecTitleHintCached(code);
-        const header = new Container();
-        header.addChild(renderBoundedLines(
-          [theme.fg("toolTitle", theme.bold(safeTerminalText(title || "Fabric")))],
+        const header = new Stack();
+        header.add(renderBoundedLines(
+          [theme.fg("toolTitle", theme.style("strong", safeTerminalText(title || "Fabric")))],
           theme,
           codePreviewSettings.diffIntensity,
           1,
         ));
         if (display?.description) {
-          header.addChild(renderBoundedLines(
+          header.add(renderBoundedLines(
             [theme.fg("dim", safeTerminalText(display.description))],
             theme,
             codePreviewSettings.diffIntensity,
@@ -346,17 +346,16 @@ export const createFabricExecTool = (
           ));
         }
         if (!writePreview) return header;
-        const composite = new Container();
-        composite.addChild(header);
-        composite.addChild(new Text("\n", 0, 0));
-        composite.addChild(writePreview);
+        const composite = new Stack();
+        composite.add(header);
+        composite.add(writePreview);
         return composite;
       }
 
       const lines = safeTerminalText(code).split("\n");
       const runDisplay = normalizeRunDisplay(params.display);
       const displayName = runDisplay?.name ? safeTerminalText(runDisplay.name) : "";
-      const title = `${theme.fg("toolTitle", theme.bold("fabric"))}${
+      const title = `${theme.fg("toolTitle", theme.style("strong", "fabric"))}${
         displayName ? ` ${theme.fg("accent", displayName)}` : ""
       } ${theme.fg("dim", `TypeScript · ${countLabel(lines.length, "line")}`)}`;
       // Match the compact header: the declared objective sits between the
@@ -382,11 +381,9 @@ export const createFabricExecTool = (
           hidden > 0
             ? `\n${theme.fg("dim", `… ${countLabel(hidden, "line")} hidden · `)}${expandHint(theme)}`
             : "";
-        return [...new Text(
+        return new TextBlock(
           `${title}${description ? `\n${description}` : ""}${preview ? `\n${preview}` : ""}${hiddenHint}`,
-          0,
-          0,
-        ).render(width)];
+        ).render(width);
       };
       const codePreview = new HiddenRowBorrowingComponent(
         baseLimit,
@@ -395,10 +392,9 @@ export const createFabricExecTool = (
         rowBalance,
       );
       if (!writePreview) return codePreview;
-      const composite = new Container();
-      composite.addChild(codePreview);
-      composite.addChild(new Text("\n", 0, 0));
-      composite.addChild(writePreview);
+      const composite = new Stack();
+      composite.add(codePreview);
+      composite.add(writePreview);
       return composite;
     },
     renderResult(result, options, theme, params?: FabricExecParams) {
@@ -419,7 +415,7 @@ export const createFabricExecTool = (
         context.invalidate,
       );
       const rowBalance = rendererState.fabricResultRowBalance ??= {};
-      const trackRows = (component: Component): Component =>
+      const trackRows = (component: Rows): Rows =>
         observeResultRows(
           inheritComponentBackground(component),
           rowBalance,
@@ -510,7 +506,7 @@ export const createFabricExecTool = (
         if (audits.length === 0) {
           const label = compact ? "Running…" : progress ?? "Running Fabric program…";
           return trackRows(
-            new Text(theme.fg("warning", `◆ ${safeTerminalText(label)}`), 0, 0),
+            new TextBlock(theme.fg("warning", `◆ ${safeTerminalText(label)}`)),
           );
         }
         if (audits.length === 1) {
@@ -641,20 +637,14 @@ export const createFabricExecTool = (
       if (audits.length === 0) {
         if (failed && details.error) {
           return trackRows(
-            new Text(
-              theme.fg("error", `✗ ${safeTerminalText(details.error)}`),
-              0,
-              0,
-            ),
+            new TextBlock(theme.fg("error", `✗ ${safeTerminalText(details.error)}`)),
           );
         }
         if (!output) {
-          return trackRows(new Text(
+          return trackRows(new TextBlock(
             compact
               ? theme.fg(failed ? "error" : "success", failed ? "✗ Failed" : "✓ Evaluated")
               : theme.fg("dim", "✓ Fabric"),
-            0,
-            0,
           ));
         }
         const lines = safeTerminalText(output).split(nl);
@@ -662,7 +652,7 @@ export const createFabricExecTool = (
         const shown = lines.slice(0, limit);
         const displayName = normalizeRunDisplay(params?.display)?.name;
         const title = displayName
-          ? theme.fg("toolTitle", theme.bold(safeTerminalText(displayName)))
+          ? theme.fg("toolTitle", theme.style("strong", safeTerminalText(displayName)))
           : compact
             ? theme.fg(failed ? "error" : "success", failed ? "✗ Failed" : "✓ Evaluated")
             : "";
@@ -702,7 +692,7 @@ export const createFabricExecTool = (
           if (audit.error) {
             text += nl + theme.fg("error", safeTerminalText(audit.error));
           }
-          return trackRows(new Text(text, 0, 0));
+          return trackRows(new TextBlock(text));
         }
         if (previewLines[0]) {
           text += ` ${previewLines[0]}`;
