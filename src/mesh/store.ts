@@ -68,7 +68,7 @@ const LOCK_TIMEOUT_MS = 10_000;
 // publishMany group is never split, so a hold can exceed it by one group.
 const PUBLISH_BATCH_EVENTS = 256;
 // publishMany writes its whole group under one lock hold; bound the group.
-const MAX_PUBLISH_MANY_EVENTS = 1_000;
+export const MAX_PUBLISH_MANY_EVENTS = 1_000;
 const STALE_LOCK_MS = 30_000;
 const DEFAULT_MAX_EVENT_LOG_BYTES = 64 * 1024 * 1024;
 const DEFAULT_RETAINED_EVENT_LOG_BYTES = 16 * 1024 * 1024;

@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import {
+  MAX_PUBLISH_MANY_EVENTS,
   MeshStore,
   type MeshEvent,
   type MeshIdentity,
+  type MeshPublishInput,
   type MeshStateEntry,
 } from "../mesh/store.js";
 import { countFileComplexity } from "./complexity.js";
@@ -511,6 +513,16 @@ const toEventFailure = (failure: VerificationFailure): VerificationFailure => {
 export class StateStore {
   constructor(readonly store: MeshStore) {}
 
+  // Chunked reports go out together: one lock hold per call, consecutive
+  // sequence numbers, and a call is written whole or not at all.
+  private async publishChunks(inputs: readonly MeshPublishInput[]): Promise<MeshEvent[]> {
+    const events: MeshEvent[] = [];
+    for (let index = 0; index < inputs.length; index += MAX_PUBLISH_MANY_EVENTS) {
+      events.push(...await this.store.publishMany(inputs.slice(index, index + MAX_PUBLISH_MANY_EVENTS)));
+    }
+    return events;
+  }
+
   toHead(entry: MeshStateEntry): StateHead {
     const value = entry.value as StateHeadValue;
     return { ...value, version: entry.version };
@@ -746,8 +758,8 @@ export class StateStore {
           );
         }
         if (deletedChunks.length === 0) deletedChunks.push([]);
-        for (let index = 0; index < deletedChunks.length; index++) {
-          await this.store.publish({
+        await this.publishChunks(
+          deletedChunks.map((deleted, index) => ({
             topic: STATE_TOPIC,
             kind: "transition.rejected",
             from: identity,
@@ -761,7 +773,7 @@ export class StateStore {
               error: truncateUtf8(errorMessage(error), EVENT_TEXT_MAX_BYTES).value,
               rollback: {
                 restored: rollback.errors.length === 0,
-                deleted: deletedChunks[index],
+                deleted,
                 errors: index === 0
                   ? rollback.errors
                     .slice(0, EVENT_ROLLBACK_LIMIT)
@@ -776,8 +788,8 @@ export class StateStore {
               quarantine: rollback.errors.length > 0,
               ts: Date.now(),
             },
-          });
-        }
+          })),
+        );
       } catch (publishError) {
         reportingError = boundedError(publishError);
       }
@@ -1443,8 +1455,8 @@ export class StateStore {
     const publishViolation = async (): Promise<string | undefined> => {
       const nonConfirmed = results.filter((result) => result.status !== "confirmed");
       try {
-        for (let index = 0; index < targetChunks.length; index++) {
-          await this.store.publish({
+        await this.publishChunks(
+          targetChunks.map((targets, index) => ({
             topic: STATE_TOPIC,
             kind: "state.violated",
             from: input.identity,
@@ -1454,7 +1466,7 @@ export class StateStore {
               head: headIdentity,
               evidenceDigest,
               resultDigest,
-              targets: targetChunks[index],
+              targets,
               targetChunk: { index, count: targetChunks.length },
               results: index === 0
                 ? nonConfirmed.slice(0, EVENT_RESULT_LIMIT).map(toEventResult)
@@ -1466,8 +1478,8 @@ export class StateStore {
               omittedReasonCount: Math.max(0, failures.length - EVENT_RESULT_LIMIT),
               ts: Date.now(),
             },
-          });
-        }
+          })),
+        );
         return undefined;
       } catch (error) {
         return boundedError(error);
@@ -1504,32 +1516,33 @@ export class StateStore {
 
     const ts = Date.now();
     try {
-      let certificateEvent: MeshEvent | undefined;
-      for (let index = 0; index < targetChunks.length; index++) {
-        const event = await this.store.publish({
+      const certificateEvents = await this.publishChunks(
+        targetChunks.map((targets, index) => ({
           topic: STATE_TOPIC,
           kind: "state.certified",
           from: input.identity,
           text: "state certified",
           data: {
             certificationStatus: "certified",
-            targets: targetChunks[index],
+            targets,
             targetChunk: { index, count: targetChunks.length },
             head: headIdentity,
             evidenceDigest,
             resultDigest,
             ts,
           },
-        });
+        })),
+      );
+      // As before: the first event, replaced by any chunk that names the current head.
+      let certificateEvent: MeshEvent | undefined;
+      certificateEvents.forEach((event, index) => {
         if (
           certificateEvent === undefined ||
-          targetChunks[index]?.some(
-            (target) => target.transitionId === headIdentity?.transitionId,
-          )
+          targetChunks[index]?.some((target) => target.transitionId === headIdentity?.transitionId)
         ) {
           certificateEvent = event;
         }
-      }
+      });
       if (!certificateEvent) throw new Error("State certificate event was not recorded");
       const certificate = toCertificate(certificateEvent, this.getHead());
       if (!certificate) throw new Error("State certificate event was malformed");

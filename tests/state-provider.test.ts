@@ -361,11 +361,11 @@ describe("StateStore", () => {
     expect(store.get().certification.current).not.toBeNull();
 
     fs.rmSync(markerFile);
-    const publish = mesh.publish.bind(mesh);
-    vi.spyOn(mesh, "publish").mockImplementation((input) =>
-      input.kind === "state.violated"
+    const publishMany = mesh.publishMany.bind(mesh);
+    vi.spyOn(mesh, "publishMany").mockImplementation((inputs) =>
+      inputs.some((input) => input.kind === "state.violated")
         ? Promise.reject(new Error("injected reporting outage"))
-        : publish(input),
+        : publishMany(inputs),
     );
     const failed = await store.verify({ cwd: project, identity });
     expect(failed).toMatchObject({
@@ -504,11 +504,11 @@ describe("StateStore", () => {
     expect(violation).toBeDefined();
     expect(Buffer.byteLength(JSON.stringify(violation), "utf8")).toBeLessThan(64 * 1024);
 
-    const publish = mesh.publish.bind(mesh);
-    vi.spyOn(mesh, "publish").mockImplementation((input) =>
-      input.kind === "state.violated"
+    const publishMany = mesh.publishMany.bind(mesh);
+    vi.spyOn(mesh, "publishMany").mockImplementation((inputs) =>
+      inputs.some((input) => input.kind === "state.violated")
         ? Promise.reject(new Error("injected reporting outage"))
-        : publish(input),
+        : publishMany(inputs),
     );
     const reportingFailure = await store.verify({ cwd: os.tmpdir(), identity });
     expect(reportingFailure).toMatchObject({
@@ -1077,6 +1077,32 @@ describe("StateStore", () => {
     expect(store.history().transitions).toEqual([
       expect.not.objectContaining({ certificate: expect.anything() }),
     ]);
+  });
+
+  it("publishes every chunk of a multi-chunk certificate in one call with consecutive sequences", { timeout: 60_000 }, async () => {
+    const mesh = createStore(100);
+    const store = new StateStore(mesh);
+    const labels: string[] = [];
+    for (let index = 0; index < 17; index++) {
+      const label = `chunked-${index}`;
+      labels.push(label);
+      await store.transition({ label, to: `state-${index}`, summary: `step ${index}`, evidence: ["true"] }, identity);
+    }
+    const publishMany = vi.spyOn(mesh, "publishMany");
+    const report = await store.verify({ labels, cwd: os.tmpdir(), identity });
+    expect(report.certified).toBe(true);
+    const certifiedCalls = publishMany.mock.calls.filter(([inputs]) =>
+      inputs.some((input) => input.kind === "state.certified"));
+    expect(certifiedCalls).toHaveLength(1);
+    expect(certifiedCalls[0]![0]).toHaveLength(2);
+    const certified = mesh.read({ topic: STATE_TOPIC, limit: 100 })
+      .filter((event) => event.kind === "state.certified");
+    expect(certified.map((event) => (event.data as { targetChunk: unknown }).targetChunk)).toEqual([
+      { index: 0, count: 2 },
+      { index: 1, count: 2 },
+    ]);
+    expect(certified[1]!.sequence).toBe(certified[0]!.sequence + 1);
+    expect(store.get().certification.current).toMatchObject({ current: true });
   });
 
   // The maxReadEvents=5 test above covers the same logic. This one checks it
