@@ -57,6 +57,14 @@ const agentRecord = (
   controlProtocol: "v1",
 });
 
+// A fast heartbeat keeps the startup-recovery test quick. The lease stays long:
+// with a 300 ms lease, a cold first test on a loaded machine could take longer
+// than one lease to start three directories, so the first host's records
+// expired mid-test and vanished from list() and get(). Expiry is tested by
+// reading the directory at a later `now` instead of waiting in real time.
+const TEST_HEARTBEAT_MS = 100;
+const TEST_LEASE_MS = 30_000;
+
 const createDirectory = (
   meshRoot: string,
   identity: MeshIdentity,
@@ -66,7 +74,7 @@ const createDirectory = (
   const hostId = identity.kind === "main" ? identity.id : "runtime:" + identity.sessionId;
   const directory = new ParticipantDirectory(
     new MeshStore(meshRoot, 64 * 1024, 1_000),
-    { enabled: true, hostId, rootId, identity, heartbeatMs: 100, leaseMs: 300 },
+    { enabled: true, hostId, rootId, identity, heartbeatMs: TEST_HEARTBEAT_MS, leaseMs: TEST_LEASE_MS },
   );
   directory.registerSource(source);
   directories.push(directory);
@@ -445,10 +453,11 @@ describe("ParticipantDirectory", () => {
       timeout: 5_000,
       interval: 50,
     });
-    expect(directory.list({ scope: "project" }, Date.now() + 1_000)).toEqual([]);
+    const afterLease = Date.now() + TEST_LEASE_MS + 1_000;
+    expect(directory.list({ scope: "project" }, afterLease)).toEqual([]);
     const stale = directory.list(
       { scope: "project", includeStale: true },
-      Date.now() + 1_000,
+      afterLease,
     );
     expect(stale).toHaveLength(2);
     expect(stale.every((participant) => participant.stale)).toBe(true);
@@ -554,7 +563,7 @@ describe("ParticipantDirectory", () => {
     ]);
     await beta.start();
     expect(alpha.get(betaIdentity.id)).toMatchObject({ ownerHostId: betaIdentity.id, local: false });
-    expect(alpha.get(betaIdentity.id, Date.now() + 60_000)).toBeUndefined();
+    expect(alpha.get(betaIdentity.id, Date.now() + TEST_LEASE_MS + 1_000)).toBeUndefined();
     expect(listAll).not.toHaveBeenCalled();
   });
 });
