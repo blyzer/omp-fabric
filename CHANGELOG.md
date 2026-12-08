@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+This release adds durable steps that run on an [omp-supervisor](https://github.com/Xytronix/omp-supervisor) hub, on local or SSH machines, and settle from the hub's completion callbacks without polling. The design and its trade-offs are in [Durable steps](docs/durable-steps-proposal.md), and the setup is in [Supervisor steps](docs/supervisor.md). It needs a hub that accepts `idempotency_key` and non-Grok callback webhooks (blyzer/omp-supervisor#1). The release also fixes the durable resident host, which could not start on OMP 19.2.1 and later, and merges upstream through 1.28.1.
+
 ### Added
 
 - A `supervisor` provider runs durable steps as omp-supervisor jobs, on the hub's machine, an SSH target, or after another step through a Supervisor schedule. Each step is recorded in the mesh as `supervisor/steps/<stepId>` before the hub is called and is launched with an idempotency key, so retrying `supervisor.start` after a crash or a lost answer returns the original job instead of launching a second one. It is off by default (`supervisor.enabled`), needs the mesh, and needs a hub that accepts `idempotency_key`.
