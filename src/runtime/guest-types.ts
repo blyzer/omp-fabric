@@ -1237,6 +1237,50 @@ interface FabricComponentsApi {
   reload(args?: { id?: string }): Promise<{ components: FabricComponentInfo[] }>;
 }
 
+type FabricSupervisorStepState = "pending" | "launched" | "settled" | "failed" | "indeterminate";
+interface FabricSupervisorStep {
+  protocolVersion: 1;
+  stepId: string;
+  kind: "run" | "schedule";
+  after?: string;
+  idempotencyKey: string;
+  fingerprint: string;
+  request: Record<string, unknown>;
+  state: FabricSupervisorStepState;
+  jobId?: string;
+  scheduleId?: string;
+  jobStatus?: string;
+  error?: string;
+  attempts: number;
+  createdAt: number;
+  updatedAt: number;
+  settledAt?: number;
+}
+/** Durable steps on an omp-supervisor hub; available when supervisor.enabled and the mesh are on. */
+interface FabricSupervisorApi {
+  /** Idempotent: the same stepId and request resumes the step instead of launching again. */
+  start(args: {
+    stepId: string;
+    prompt: string;
+    after?: string;
+    machine?: string;
+    model?: string;
+    thinking?: string;
+    cwd?: string;
+    maxTime?: string;
+    title?: string;
+    tools?: string[];
+    maxCost?: number;
+  }): Promise<FabricSupervisorStep>;
+  status(args: { stepId: string }): Promise<FabricSupervisorStep>;
+  result(args: { stepId: string; maxChars?: number }): Promise<{
+    step: FabricSupervisorStep;
+    result: Record<string, unknown>;
+  }>;
+  cancel(args: { stepId: string }): Promise<{ step: FabricSupervisorStep; response: Record<string, unknown> }>;
+  list(args?: { state?: FabricSupervisorStepState; limit?: number }): Promise<{ steps: FabricSupervisorStep[] }>;
+}
+
 interface FabricCompactApi {
   request(args?: {
     reason?: string;
@@ -1556,6 +1600,7 @@ declare const schema: FabricSchemaApi;
 declare const components: FabricComponentsApi;
 declare const compact: FabricCompactApi;
 declare const codemap: FabricCodemapApi;
+declare const supervisor: FabricSupervisorApi;
 declare const judgment: FabricJudgmentApi;
 declare const image: FabricImageApi;
 declare const judge: FabricJudgeApi;

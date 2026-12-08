@@ -112,6 +112,7 @@ export const ROOT_ITEM_IDS = [
   "memory",
   "speculation",
   "judgment",
+  "supervisor",
   "image",
   "codePreview",
 ] as const;
@@ -478,6 +479,8 @@ const summaryFor = (id: string, config: FabricConfig): string => {
       const gates = Object.values(config.judgment.gates).filter(Boolean).length;
       return gates === 0 ? formatMs(config.judgment.timeoutMs) : `${gates} gate${gates === 1 ? "" : "s"} on`;
     }
+    case "supervisor":
+      return config.supervisor.enabled ? formatMs(config.supervisor.timeoutMs) : "disabled";
     case "image": {
       if (!config.image.enabled) return "disabled";
       const count = config.image.models.length;
@@ -2700,6 +2703,31 @@ export const buildFabricSettingsItems = (
               formatBytes,
               "Max state",
               "Byte ceiling on the judged state; a larger state is refused, never truncated.",
+            ),
+          }),
+        ],
+        persist,
+      ),
+    }),
+    setting("supervisor", "Supervisor", summaryFor("supervisor", config), {
+      description: "Durable steps on an omp-supervisor hub, recorded in the mesh.",
+      submenu: sectionSubmenu(
+        theme,
+        "Supervisor",
+        "supervisor.* runs durable steps as omp-supervisor jobs (SSH machines, follow-ups, restart recovery) with an idempotent step ledger in the mesh. The hub connection follows the omp-supervisor plugin (SUPERVISOR_URL, supervisor-connection.json).",
+        [
+          setting("supervisor.enabled", "Enabled", config.supervisor.enabled ? "true" : "false", {
+            description: "Master switch for the supervisor.* actions; needs the mesh and a reachable hub.",
+            values: BOOLEANS,
+          }),
+          setting("supervisor.timeoutMs", "Request deadline", formatMs(config.supervisor.timeoutMs), {
+            description: "Deadline for one Supervisor MCP request.",
+            submenu: numericSubmenu(
+              theme,
+              [5_000, 15_000, 30_000, 60_000, 120_000, 300_000],
+              formatMs,
+              "Request deadline",
+              "Deadline for one Supervisor MCP request.",
             ),
           }),
         ],

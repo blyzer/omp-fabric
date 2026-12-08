@@ -107,6 +107,9 @@ import {
 import { AgentsProvider } from "./providers/agents-provider.js";
 import { CapturedToolsProvider } from "./providers/captured-tools-provider.js";
 import { CodemapProvider } from "./providers/codemap-provider.js";
+import { SupervisorProvider } from "./providers/supervisor-provider.js";
+import { SupervisorClient } from "./supervisor/client.js";
+import { SupervisorSteps } from "./supervisor/steps.js";
 import { ImageProvider } from "./providers/image-provider.js";
 import { JudgmentProvider } from "./providers/judgment-provider.js";
 import { FabricJudgmentLane } from "./judgment/lane.js";
@@ -640,6 +643,27 @@ export class FabricRuntimeState {
       this.#registry.markUnavailable("mesh", `${meshDisabled} to enable mesh.* actions`);
       this.#registry.markUnavailable("state", `${meshDisabled}; state.* actions run on the mesh`);
     }
+    if (this.#config.supervisor.enabled && this.#config.mesh.enabled) {
+      const supervisorConfig = this.#config.supervisor;
+      await installBuiltin(createProviderComponent({
+        provider: "supervisor",
+        description: "Durable steps on an omp-supervisor hub",
+        requires: ["mesh.get"],
+        create: () => new SupervisorProvider(new SupervisorSteps({
+          client: new SupervisorClient({ timeoutMs: supervisorConfig.timeoutMs }),
+          store: this.#mesh!,
+          identity,
+          ...(supervisorConfig.callbackTarget ? { callbackTarget: supervisorConfig.callbackTarget } : {}),
+        })),
+      }));
+    } else {
+      this.#registry.markUnavailable(
+        "supervisor",
+        this.#config.supervisor.enabled
+          ? 'needs the mesh (mesh.enabled=false); the step ledger lives there. Set "mesh": { "enabled": true } to enable supervisor.* actions'
+          : 'disabled by configuration (supervisor.enabled=false); set "supervisor": { "enabled": true } in .omp/fabric.json or the agent fabric.json to enable supervisor.* actions against an omp-supervisor hub',
+      );
+    }
     this.#schema = new SchemaController(
       context.cwd,
       this.#config.schema,
@@ -1038,6 +1062,7 @@ export class FabricRuntimeState {
       "schema",
       "compact",
       ...(this.#config.codemap.enabled ? ["codemap"] : []),
+      ...(this.#config.supervisor.enabled && this.#config.mesh.enabled ? ["supervisor"] : []),
       ...(this.#config.judgment.enabled ? ["judgment"] : []),
       ...(this.#config.image.enabled ? ["image"] : []),
       "agents",

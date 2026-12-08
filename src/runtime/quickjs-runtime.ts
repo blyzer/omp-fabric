@@ -718,6 +718,7 @@ globalThis.schema = __providerProxy("schema");
 globalThis.components = __providerProxy("components");
 globalThis.compact = __providerProxy("compact");
 globalThis.codemap = __providerProxy("codemap");
+globalThis.supervisor = __providerProxy("supervisor");
 globalThis.judgment = __providerProxy("judgment");
 const __imagePromptArgs = (first, second) =>
   typeof first === "string" ? { prompt: first, ...(second ?? {}) } : { ...(first ?? {}) };
