@@ -2,12 +2,19 @@
 
 ## Unreleased
 
+### Added
+
+- A `supervisor` provider runs durable steps as omp-supervisor jobs, on the hub's machine, an SSH target, or after another step through a Supervisor schedule. Each step is recorded in the mesh as `supervisor/steps/<stepId>` before the hub is called and is launched with an idempotency key, so retrying `supervisor.start` after a crash or a lost answer returns the original job instead of launching a second one. It is off by default (`supervisor.enabled`), needs the mesh, and needs a hub that accepts `idempotency_key`.
+- With `supervisor.callbackTarget` and `supervisor.callbackPort`, the resident host runs a loopback receiver for the hub's completion callbacks, so finished steps settle in the ledger without polling. The host stays up while a launched step waits for its callback, and refreshes launched steps once when it starts listening.
+
 ### Changed
 
 - The `before_agent_start` handler no longer joins the host's system prompt parts into one string. It keeps every part as it is and in order, restores the skills section inside the one part that carries it (or appends it as an extra part when none does), and adds Fabric's guidance as a separate trailing part, only when there is any. Provider prompt caching places breakpoints between parts, so a part that changes per turn, such as recalled memories, no longer invalidates the cached prefix before it. The guidance used to be glued onto the end of the joined prompt, which made the whole prompt one part that changed whenever any piece did.
 
 ### Fixed
 
+- The durable resident host never started: its launcher passed `--no-tools` together with `--extension`, which OMP refuses ("--no-tools cannot be combined with --extension"). The launcher now passes `--no-extensions`, `--no-skills` and `--no-lsp` instead, and the durable residency tests pass again.
+- A worker given an empty tool allowlist together with the Fabric extension would have passed the same refused `--no-tools` and `-e` pair. It now passes `--tools fabric_exec`, which keeps every built-in tool off. Agents started through the agent manager were not affected: whenever they load the extension, their allowlist already holds `fabric_exec`.
 - A host that passes `systemPrompt` as one string made the `before_agent_start` handlers throw `event.systemPrompt.join is not a function`. A string is now read as a single prompt part.
 
 ## 1.28.1

@@ -49,6 +49,15 @@ export interface ResidentHostConfig {
   vedaBinary: string;
   models?: ResidentOmpModelState;
   modelGuidance?: FabricOwnedModelGuidance[];
+  /** Completion callback receiver for supervisor steps; absent when not configured. */
+  supervisor?: ResidentSupervisorCallbackConfig;
+}
+
+export interface ResidentSupervisorCallbackConfig {
+  timeoutMs: number;
+  callbackTarget: string;
+  callbackPort: number;
+  callbackKeyPath: string;
 }
 
 export interface ResidentHostOwner {

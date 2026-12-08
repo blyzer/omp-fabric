@@ -80,12 +80,16 @@ try {
   trace("launcher-started", { pid: process.pid, configPath, platform: process.platform });
   const entry = fileURLToPath(new URL("./omp-entry.js", import.meta.url));
   // OMP loads extension peers through its virtual module runtime; raw Node cannot.
+  // The host never runs a model turn, so it needs no tools. `--no-tools` would
+  // say so, but OMP rejects it next to `--extension`: it means "the --tools
+  // list is the whole surface", extensions included. The flags below skip the
+  // discovery and services the host does not use instead.
   const child = spawnOmp(config.ompBinary, [
     "--mode", "rpc",
     "--no-session",
-    "--no-tools",
     "--no-extensions",
     "--no-skills",
+    "--no-lsp",
     "--extension", entry,
   ], {
     cwd: config.cwd,

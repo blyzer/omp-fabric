@@ -24,6 +24,9 @@ import { lifecycleSourceIdentity, type FabricLifecycleEvent, type FabricLifecycl
 import { MeshStore, type MeshIdentity } from "../mesh/store.js";
 import { FabricControlPlane, type FabricControlAcceptance, type FabricControlCommand } from "../topology/control-plane.js";
 import { ParticipantDirectory } from "../topology/participant-directory.js";
+import { loadOrCreateCallbackKey, SupervisorCallbackReceiver } from "../supervisor/callback-receiver.js";
+import { SupervisorClient } from "../supervisor/client.js";
+import { SupervisorSteps } from "../supervisor/steps.js";
 import { actorParticipantRecord, agentParticipantRecords } from "../topology/records.js";
 import {
   RESIDENT_HOST_FORMAT,
@@ -114,6 +117,21 @@ const validateResidentHostConfig = (value: unknown, configPath: string): Residen
     throw new Error("Fabric resident host config is outside its residency root");
   }
   if (!config.mesh.enabled) throw new Error("Durable residency requires the Fabric mesh");
+  if (config.supervisor !== undefined) {
+    const supervisor = config.supervisor as Partial<NonNullable<ResidentHostConfig["supervisor"]>> | null;
+    if (
+      typeof supervisor !== "object" ||
+      supervisor === null ||
+      typeof supervisor.timeoutMs !== "number" ||
+      typeof supervisor.callbackTarget !== "string" ||
+      typeof supervisor.callbackKeyPath !== "string" ||
+      !Number.isInteger(supervisor.callbackPort) ||
+      (supervisor.callbackPort as number) < 1 ||
+      (supervisor.callbackPort as number) > 65_535
+    ) {
+      throw new Error("Fabric resident host supervisor callback config is invalid");
+    }
+  }
   return config as ResidentHostConfig;
 };
 
@@ -136,6 +154,7 @@ class ResidentHost {
   readonly #deliveryPrefix: string;
   readonly #token = randomUUID();
   #requestTimer: NodeJS.Timeout | undefined;
+  #supervisorCallbacks: SupervisorCallbackReceiver | undefined;
   #pollingRequests = false;
   #closed = false;
   #started = false;
@@ -331,6 +350,7 @@ class ResidentHost {
       this.#acceptControl(command, from, signal));
     await this.participants.start().catch(() => undefined);
     this.lifecycle.start();
+    await this.#startSupervisorCallbacks();
     this.#requestTimer = setInterval(
       () => void this.#pollRequests().catch(() => undefined),
       REQUEST_POLL_MS,
@@ -354,6 +374,7 @@ class ResidentHost {
     this.#closed = true;
     if (this.#requestTimer) clearInterval(this.#requestTimer);
     this.#requestTimer = undefined;
+    await this.#supervisorCallbacks?.close().catch(() => undefined);
     while (this.#pollingRequests) await delay(10);
     await this.participants.quiesce().catch(() => undefined);
     await this.lifecycle.close().catch(() => undefined);
@@ -550,7 +571,33 @@ class ResidentHost {
     }
   }
 
+  // One host per project holds the callback port; it stays up while a
+  // launched supervisor step waits for its completion callback.
+  async #startSupervisorCallbacks(): Promise<void> {
+    const supervisor = this.config.supervisor;
+    if (!supervisor) return;
+    try {
+      const steps = new SupervisorSteps({
+        client: new SupervisorClient({ timeoutMs: supervisor.timeoutMs }),
+        store: this.mesh,
+        identity: this.identity,
+        callbackTarget: supervisor.callbackTarget,
+      });
+      this.#supervisorCallbacks = new SupervisorCallbackReceiver({
+        steps,
+        port: supervisor.callbackPort,
+        key: loadOrCreateCallbackKey(supervisor.callbackKeyPath),
+        log: (message) => process.stderr.write(`${message}\n`),
+      });
+      await this.#supervisorCallbacks.start();
+    } catch (error) {
+      this.#supervisorCallbacks = undefined;
+      process.stderr.write(`supervisor callback: disabled: ${errorMessage(error)}\n`);
+    }
+  }
+
   #checkIdle(): void {
+    const awaitingCallback = this.#supervisorCallbacks?.keepAlive() ?? false;
     const activeActor = this.actors
       .listOwned()
       .some((actor) => actor.residency === "durable" && actor.status !== "stopped");
@@ -563,7 +610,7 @@ class ResidentHost {
     } catch {
       // Missing request directory is empty.
     }
-    if (activeActor || activeAgent || pendingRequest) {
+    if (activeActor || activeAgent || pendingRequest || awaitingCallback) {
       this.#idleSince = Date.now();
       return;
     }

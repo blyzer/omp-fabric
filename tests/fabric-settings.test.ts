@@ -244,12 +244,13 @@ describe("FabricSettingsComponent", () => {
       "Memory",
       "Speculation",
       "Judgment",
+      "Supervisor",
       "Image",
       "Code previews",
     ]) {
       expect(labels).toContain(label);
     }
-    expect(items.length).toBe(19);
+    expect(items.length).toBe(20);
   });
 
   it("marks submenu rows with a drill-in marker and leaves inline toggles plain", () => {

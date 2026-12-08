@@ -331,6 +331,23 @@ export interface FabricJudgmentConfig {
   gates: FabricJudgmentGatesConfig;
 }
 
+interface FabricSupervisorConfig {
+  /** Master switch for `supervisor.*` durable steps run by an omp-supervisor hub. */
+  enabled: boolean;
+  /** Deadline for one Supervisor MCP request. */
+  timeoutMs: number;
+  /**
+   * Optional completion callback target passed as `parent_agent_id` with
+   * `notify_on_completion`: a callback webhook id or an exact `agt_` id. File-only.
+   */
+  callbackTarget?: string;
+  /**
+   * Loopback port of the resident host's callback receiver. With callbackTarget,
+   * finished steps settle from hub callbacks without polling. File-only.
+   */
+  callbackPort?: number;
+}
+
 export interface FabricModelsConfig {
   /** Alias name → ordered provider/model fallback chain, first available wins. */
   aliases: Record<string, string[]>;
@@ -413,6 +430,7 @@ export interface FabricConfig {
   schema: FabricSchemaConfig;
   speculation: FabricSpeculationConfig;
   judgment: FabricJudgmentConfig;
+  supervisor: FabricSupervisorConfig;
   codePreview: CodePreviewSettings;
 }
 
@@ -626,6 +644,10 @@ export const DEFAULT_FABRIC_CONFIG: FabricConfig = {
       skills: false,
     },
   },
+  supervisor: {
+    enabled: false,
+    timeoutMs: 60_000,
+  },
   codePreview: defaultCodePreviewSettings(),
 };
 
@@ -804,6 +826,16 @@ export const normalizeFabricConfig = (input: Record<string, unknown>): FabricCon
   const schemaMode = schemaModeValue(schema.mode, DEFAULT_FABRIC_CONFIG.schema.mode);
   const speculation = objectValue(input.speculation);
   const judgment = objectValue(input.judgment);
+  const supervisor = objectValue(input.supervisor);
+  const supervisorCallbackTarget =
+    typeof supervisor.callbackTarget === "string" ? supervisor.callbackTarget.trim().slice(0, 256) : "";
+  const supervisorCallbackPort =
+    typeof supervisor.callbackPort === "number" &&
+    Number.isInteger(supervisor.callbackPort) &&
+    supervisor.callbackPort >= 1_024 &&
+    supervisor.callbackPort <= 65_535
+      ? supervisor.callbackPort
+      : undefined;
   const judgmentGates = objectValue(judgment.gates);
   const configuredExecutorRuntime = executorRuntimeValue(
     executor.runtime,
@@ -1492,6 +1524,17 @@ export const normalizeFabricConfig = (input: Record<string, unknown>): FabricCon
         ),
         skills: booleanValue(judgmentGates.skills, DEFAULT_FABRIC_CONFIG.judgment.gates.skills),
       },
+    },
+    supervisor: {
+      enabled: booleanValue(supervisor.enabled, DEFAULT_FABRIC_CONFIG.supervisor.enabled),
+      timeoutMs: boundedInteger(
+        supervisor.timeoutMs,
+        DEFAULT_FABRIC_CONFIG.supervisor.timeoutMs,
+        1_000,
+        600_000,
+      ),
+      ...(supervisorCallbackTarget ? { callbackTarget: supervisorCallbackTarget } : {}),
+      ...(supervisorCallbackPort !== undefined ? { callbackPort: supervisorCallbackPort } : {}),
     },
     codePreview: normalizeCodePreviewSettings(input.codePreview),
   };

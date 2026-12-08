@@ -21,7 +21,7 @@ than directly under `node`.
 ```text
 Fabric residency client
   -> detached Node launcher
-    -> omp --mode rpc --no-session --no-tools --extension omp-entry.js
+    -> omp --mode rpc --no-session --no-extensions --no-skills --no-lsp --extension omp-entry.js
       -> OMP extension loader
         -> ResidentHost
 ```
@@ -29,6 +29,13 @@ Fabric residency client
 `launcher.js` is Node-core-only. It keeps RPC stdin open because OMP RPC exits on
 `omp-entry.js` starts `ResidentHost` on `session_start`, aborts it on
 `session_shutdown`, and shuts OMP down after the host reaches its idle exit.
+
+The host runs no model turns, so it needs no tools. The launcher cannot say
+that with `--no-tools`: OMP reads `--no-tools` as "the `--tools` list is the
+whole surface", which excludes extensions, and refuses it next to
+`--extension`. The launcher passes `--no-extensions`, `--no-skills` and
+`--no-lsp` instead, so the host skips discovery and the LSP service. MCP
+servers configured for the project still load in the host.
 
 ## Files and responsibilities
 

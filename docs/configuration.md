@@ -544,6 +544,15 @@ Mesh topics, shared state, and the participant directory remain project-scoped. 
 - `judgment.gates.skills` (default `false`) ranks the skill roster for the turn and names at most one skill on the message channel. Measured on a 765-skill roster it adds 1.1 seconds at the median and 1.9 at the worst; see [Judgment](judgment.md).
 - `judgment.maxStateBytes` (1 KiB-512 KiB, default 64 KiB) bounds the judged state. A larger state is refused, never truncated, because silently cutting the evidence changes the answer while reporting nothing.
 
+## Supervisor
+
+`supervisor` configures the durable steps behind `supervisor.*`, documented in [Supervisor steps](supervisor.md). Edit it under `/fabric settings` → **Supervisor**. Fabric installs the provider at startup, so a change applies after `/fabric reload` or in the next session. The hub connection comes from the omp-supervisor plugin's settings (`SUPERVISOR_URL`, `~/.omp/agent/supervisor-connection.json`), not from this section.
+
+- `supervisor.enabled` (default `false`) exposes the `supervisor.*` actions. It also needs `mesh.enabled`, because the step ledger lives in the mesh.
+- `supervisor.timeoutMs` (1000-600000, default 60000) bounds one Supervisor MCP request.
+- `supervisor.callbackTarget` (file-only, unset by default) is passed as `parent_agent_id` with `notify_on_completion` on every launch. Use a callback webhook id from the hub's `SUPERVISOR_CALLBACK_WEBHOOKS`, or an exact `agt_` id.
+- `supervisor.callbackPort` (file-only, 1024-65535, unset by default) starts a callback receiver on that loopback port in the resident host, so finished steps settle without polling. It needs `callbackTarget` and a matching hub entry; see [Completion callbacks](supervisor.md#completion-callbacks).
+
 ## Image
 
 `image` configures the priority chain behind `image.generate` and `image.edit`, documented in [Image](image.md). Edit it under `/fabric settings` → **Image**. Fabric installs the provider at startup, so a change applies after `/fabric reload` or in the next session.
@@ -565,7 +574,7 @@ Every key that carries a default value is editable under `/fabric settings`, wit
 
 `compaction.thresholds` and `compaction.tokenThresholds` are per-model maps. **Compaction → Threshold** edits the entry for the active session model and writes both maps; entries for other models are set in the file.
 
-Three path overrides carry no default value and stay file-only as well: `memory.indexDir`, `mesh.root`, and `mcp.configPath`.
+Three path overrides carry no default value and stay file-only as well: `memory.indexDir`, `mesh.root`, and `mcp.configPath`. So do `supervisor.callbackTarget` and `supervisor.callbackPort`, which must match an entry in the hub's environment.
 
 ## Compaction
 
