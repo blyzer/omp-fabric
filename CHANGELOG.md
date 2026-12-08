@@ -2,12 +2,21 @@
 
 ## Unreleased
 
-This release adds durable steps that run on an [omp-supervisor](https://github.com/Xytronix/omp-supervisor) hub, on local or SSH machines, and settle from the hub's completion callbacks without polling. The design and its trade-offs are in [Durable steps](docs/durable-steps-proposal.md), and the setup is in [Supervisor steps](docs/supervisor.md). It needs a hub that accepts `idempotency_key` and non-Grok callback webhooks (blyzer/omp-supervisor#1). The release also fixes the durable resident host, which could not start on OMP 19.2.1 and later, and merges upstream through 1.28.1.
+This release adds durable steps that run on an [omp-supervisor](https://github.com/Xytronix/omp-supervisor) hub, on local or SSH machines, and settle from the hub's completion callbacks without polling. The design and its trade-offs are in [Durable steps](docs/durable-steps-proposal.md), and the setup is in [Supervisor steps](docs/supervisor.md). It needs a hub that accepts `idempotency_key` and non-Grok callback webhooks (blyzer/omp-supervisor#1). It also merges upstream through 1.29.0, which includes the fix that lets the durable resident host start on OMP 19.2 and later.
 
 ### Added
 
 - A `supervisor` provider runs durable steps as omp-supervisor jobs, on the hub's machine, an SSH target, or after another step through a Supervisor schedule. Each step is recorded in the mesh as `supervisor/steps/<stepId>` before the hub is called and is launched with an idempotency key, so retrying `supervisor.start` after a crash or a lost answer returns the original job instead of launching a second one. It is off by default (`supervisor.enabled`), needs the mesh, and needs a hub that accepts `idempotency_key`.
 - With `supervisor.callbackTarget` and `supervisor.callbackPort`, the resident host runs a loopback receiver for the hub's completion callbacks, so finished steps settle in the ledger without polling. The host stays up while a launched step waits for its callback, and refreshes launched steps once when it starts listening.
+
+## 1.29.0
+
+### Added
+
+- `agents.run()` and `agents.spawn()` can use existing OMP Markdown agent definitions by name, without copying them into `fabric.json`. Optional `agents.roles` entries override the OMP definitions.
+- Role models, including host aliases such as `@smol`, take precedence over the current OMP model unless the call explicitly supplies a model.
+- Fabric passes host model role aliases through to OMP workers so OMP can use the selected role’s retry chain.
+- Add the default-off `judgment.gates.modelTier` setting. It lets Judge select an OMP model role for an unpinned delegation and preserves the normal route if the suggestion cannot be used.
 
 ### Changed
 
@@ -15,9 +24,15 @@ This release adds durable steps that run on an [omp-supervisor](https://github.c
 
 ### Fixed
 
-- The durable resident host never started: its launcher passed `--no-tools` together with `--extension`, which OMP refuses ("--no-tools cannot be combined with --extension"). The launcher now passes `--no-extensions`, `--no-skills` and `--no-lsp` instead, and the durable residency tests pass again.
-- A worker given an empty tool allowlist together with the Fabric extension would have passed the same refused `--no-tools` and `-e` pair. It now passes `--tools fabric_exec`, which keeps every built-in tool off. Agents started through the agent manager were not affected: whenever they load the extension, their allowlist already holds `fabric_exec`.
+- The durable resident host, and any child that loads the Fabric extension with an empty tool allowlist, failed to start on OMP 19.2.0 and later (#31). The launcher passed `--no-tools` together with `--extension`, which the host refuses ("--no-tools cannot be combined with --extension, -e, --hook, or --trusted-extension"). They now pass `--tools=`, which removes the built-in tools and keeps the extension's own. The durable residency E2E is skipped in CI, so the failure went unnoticed.
+- Schema enforce mode no longer fails startup with `Fabric provider component manifest mismatch. Missing: extensions.` Enforce mode keeps the captured-tool catalog private to the `omp` adapter and does not install the `extensions` provider, but the startup manifest still expected `extensions` whenever that catalog existed. The install and the expected-providers list now share one condition, so enforce mode expects `extensions` only when it is installed. Other schema modes are unchanged (#30).
 - A host that passes `systemPrompt` as one string made the `before_agent_start` handlers throw `event.systemPrompt.join is not a function`. A string is now read as a single prompt part.
+
+### Notes
+
+- Cache measured on an Anthropic API-key session (claude-sonnet-5-5, host 19.4.1, one run per cell): a new session inside the cache TTL with a different `<memories>` block read 50,142 tokens and wrote 2,954 on this build against 39,014 and 14,029 on `main`; turns of one process were identical. Method and limits in `docs/system-prompt-cache.md`.
+- CI: Test green at the merged code: 12373b1 run 46148412469 (#28), bcd6753 run 46154738413 (#29), f655839 run 46760570452 (#32), e3f5124 run 46592271221 (#30), e6081c8 run 46756774537 (#22); fixup heads 77db8c76 run 46853483893, 3424857c run 46853491755, d57deedf run 46853499512, e21256d7 run 46853502669; main 0ebd244b run 46854985636. All green on ubuntu and windows, 2 shards each.
+
 
 ## 1.28.1
 

@@ -114,14 +114,3 @@ export const parseWorkerOptions = (
     ...(maxTokens ? { maxTokens: Number(maxTokens) } : {}),
   };
 };
-
-/**
- * The tool flags for a child OMP. OMP refuses `--no-tools` next to `-e`: it
- * reads `--no-tools` as "the --tools list is the whole surface", extensions
- * included. With the Fabric extension loaded, an empty allowlist therefore
- * names only the extension's own tool, which keeps every built-in tool off.
- */
-export const ompToolArguments = (tools: readonly string[], fabricExtensionPath?: string): string[] => {
-  if (tools.length > 0) return ["--tools", tools.join(",")];
-  return fabricExtensionPath ? ["--tools", "fabric_exec"] : ["--no-tools"];
-};
