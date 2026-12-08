@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -21,6 +23,7 @@ import {
 import { FabricControlPlane } from "../src/topology/control-plane.js";
 import { ParticipantDirectory } from "../src/topology/participant-directory.js";
 import { actorParticipantRecord } from "../src/topology/records.js";
+import { SUPERVISOR_CALLBACK_PATH } from "../src/supervisor/callback-receiver.js";
 import type { FabricParticipantSource } from "../src/topology/types.js";
 
 const repo = process.cwd();
@@ -860,5 +863,88 @@ describe.skipIf(!hasResidentHost || !hasHostModel || process.platform === "win32
     await expect(client.cleanupAgent(handle.id)).resolves.toEqual({ cleaned: true });
     await client.close();
     await state.participants.close();
+  });
+
+  it("settles a supervisor step from a hub callback received by the resident host", { timeout: 60_000 }, async () => {
+    // A minimal hub: every status call reports the job still running, so only
+    // the callback can settle the step.
+    const statusCalls: string[] = [];
+    const hub = http.createServer((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => { body += chunk; });
+      request.on("end", () => {
+        const rpc = JSON.parse(body) as { id: number; params: { name: string; arguments: Record<string, unknown> } };
+        statusCalls.push(rpc.params.name);
+        const text = JSON.stringify({ job_id: rpc.params.arguments.job_id, status: "running" });
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text }] } }));
+      });
+    });
+    await new Promise<void>((resolve) => hub.listen(0, "127.0.0.1", resolve));
+    const callbackPort = await new Promise<number>((resolve) => {
+      const probe = net.createServer();
+      probe.listen(0, "127.0.0.1", () => {
+        const { port } = probe.address() as net.AddressInfo;
+        probe.close(() => resolve(port));
+      });
+    });
+    const previousUrl = process.env.SUPERVISOR_URL;
+    process.env.SUPERVISOR_URL = `http://127.0.0.1:${(hub.address() as net.AddressInfo).port}`;
+    const state = await rootHarness("resident-supervisor-callback");
+    const key = "c".repeat(64);
+    const keyPath = path.join(state.root, "supervisor-callback.key");
+    fs.writeFileSync(keyPath, `${key}\n`, { mode: 0o600 });
+    const config: ResidentHostConfig = {
+      ...state.config,
+      supervisor: { timeoutMs: 5_000, callbackTarget: "fabric-test", callbackPort, callbackKeyPath: keyPath },
+    };
+    await state.mesh.put({
+      key: "supervisor/steps/build",
+      identity: state.identity,
+      ifVersion: 0,
+      value: {
+        protocolVersion: 1,
+        stepId: "build",
+        kind: "run",
+        idempotencyKey: "fabric/test/build",
+        fingerprint: "f",
+        request: { prompt: "build", notify_on_completion: true, parent_agent_id: "fabric-test" },
+        state: "launched",
+        jobId: "sub_1",
+        attempts: 1,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+    });
+    const client = new ResidencyClient({
+      config,
+      mesh: state.mesh,
+      participants: state.participants,
+      mainAgent: state.mainAgent,
+      hostPath,
+    });
+    const url = `http://127.0.0.1:${callbackPort}${SUPERVISOR_CALLBACK_PATH}`;
+    try {
+      await client.ensureHost();
+      // The receiver refreshes launched steps once when it binds.
+      await waitFor(() => statusCalls.includes("status"), 15_000);
+      const unauthorized = await fetch(url, { method: "POST", headers: { Authorization: "Bearer wrong" }, body: "{}" });
+      expect(unauthorized.status).toBe(401);
+      expect((state.mesh.get("supervisor/steps/build")?.value as { state: string }).state).toBe("launched");
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ source: "supervisor", event: "job.terminal", id: "sub_1", status: "done", event_id: "sub_1:completion" }),
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ jobId: "sub_1", settled: ["build"] });
+      expect(state.mesh.get("supervisor/steps/build")?.value).toMatchObject({ state: "settled", jobStatus: "done" });
+    } finally {
+      if (previousUrl === undefined) delete process.env.SUPERVISOR_URL;
+      else process.env.SUPERVISOR_URL = previousUrl;
+      await client.close();
+      await state.participants.close();
+      await new Promise<void>((resolve) => hub.close(() => resolve()));
+    }
   });
 });

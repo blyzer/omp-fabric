@@ -2,13 +2,71 @@
 
 ## Unreleased
 
+### Added
+
+- A `supervisor` provider runs durable steps as omp-supervisor jobs, on the hub's machine, an SSH target, or after another step through a Supervisor schedule. Each step is recorded in the mesh as `supervisor/steps/<stepId>` before the hub is called and is launched with an idempotency key, so retrying `supervisor.start` after a crash or a lost answer returns the original job instead of launching a second one. It is off by default (`supervisor.enabled`), needs the mesh, and needs a hub that accepts `idempotency_key`.
+- With `supervisor.callbackTarget` and `supervisor.callbackPort`, the resident host runs a loopback receiver for the hub's completion callbacks, so finished steps settle in the ledger without polling. The host stays up while a launched step waits for its callback, and refreshes launched steps once when it starts listening.
+
 ### Changed
 
 - The `before_agent_start` handler no longer joins the host's system prompt parts into one string. It keeps every part as it is and in order, restores the skills section inside the one part that carries it (or appends it as an extra part when none does), and adds Fabric's guidance as a separate trailing part, only when there is any. Provider prompt caching places breakpoints between parts, so a part that changes per turn, such as recalled memories, no longer invalidates the cached prefix before it. The guidance used to be glued onto the end of the joined prompt, which made the whole prompt one part that changed whenever any piece did.
 
 ### Fixed
 
+- The durable resident host never started: its launcher passed `--no-tools` together with `--extension`, which OMP refuses ("--no-tools cannot be combined with --extension"). The launcher now passes `--no-extensions`, `--no-skills` and `--no-lsp` instead, and the durable residency tests pass again.
+- A worker given an empty tool allowlist together with the Fabric extension would have passed the same refused `--no-tools` and `-e` pair. It now passes `--tools fabric_exec`, which keeps every built-in tool off. Agents started through the agent manager were not affected: whenever they load the extension, their allowlist already holds `fabric_exec`.
 - A host that passes `systemPrompt` as one string made the `before_agent_start` handlers throw `event.systemPrompt.join is not a function`. A string is now read as a single prompt part.
+
+## 1.28.1
+
+### Changed
+
+- OMP 19.2.1 is the minimum host. The peer floor of pi-coding-agent, pi-natives and pi-tui and `MINIMUM_OMP_HOST_VERSION` move from 19.2.0 to 19.2.1, the only host 1.28.0 ran on.
+- Captured tools that declare `loadMode: "essential"` stay in the model-facing set in full code mode (#25, reported by @blyzer). `capture.keepEssentialVisible: false` hides them again; Schema enforce mode still keeps `fabric_exec` as the only model-facing tool.
+- `fabric_exec` declares `loadMode: "essential"`, so the host never defers it out of the model-facing set (#21, by @UnderCooled).
+
+### Fixed
+
+- A pi-tui module or export missing from the host no longer stops omp-fabric from loading. `term/paint`, `term/widgets`, `term/render`, `term/keymap` and `driver/input/decoder` load through dynamic imports, and each export Fabric calls is checked. When one is missing, Fabric warns once at startup and its views degrade: no mouse wheel scrolling, the default widget keys, keys taken from the host key event, and one notice row in place of a host-drawn preview. 19.2.1 itself dropped an internal pi-tui export (`oneLine` in `term/painters/picker`).
+- `ParticipantDirectory.refresh()` no longer hands a caller the refresh that was already running. A caller that had just changed the mesh received a result read before its change; the heartbeat tick raced `tests/participant-directory.test.ts` this way on ubuntu (run 45939865443). A caller now waits for the running refresh and runs one more; the heartbeat still joins the running one.
+
+### Added
+
+- `bun run check:host-imports` (`scripts/check-host-imports.mjs`) lists every `@oh-my-pi/*` specifier and named import in `dist/` and imports each one from the host packages; `--binary <omp>` also checks the module map compiled into an OMP binary. CI shard 1 runs it after the build.
+
+### Notes
+
+- Prompt cost of the #25 change, `omp -p` on 19.2.1 with default full code mode: without an essential extension tool, 24 tools and 96,543 schema bytes before and after; one essential probe tool adds 1 tool and 324 schema bytes, and `capture.keepEssentialVisible: false` brings it back to 24.
+- `tests/host-term-fallback.test.ts` fails 3 of its 4 tests with the static imports restored. `omp -p` on 19.2.1 with this build loads without the fallback warning.
+- `check:host-imports` on 19.2.1: 83 files, 34 specifiers, 47 names in about 1.2 s, also clean with `--binary` against the installed omp 19.2.1.
+- CI: Test run 45940500961 at the code commit ee4e5991 (#27) and run 45938061070 at bb9e8d9a (#21), green on ubuntu and windows.
+
+## 1.28.0
+
+### Changed (breaking)
+
+- OMP 19.2.0 is the minimum host. OMP 19.2 replaced `@oh-my-pi/pi-tui` with a node-based TUI library and stopped re-exporting the old components from the `@oh-my-pi/pi-coding-agent` root, so 1.27.x fails to load there (`Export named 'truncateToWidth' not found`). The peer floor of pi-coding-agent, pi-natives and pi-tui moves from `>=18.4.4` to `>=19.2.0`, `MINIMUM_OMP_HOST_VERSION` from 18.4.4 to 19.2.0, and the host pins from 19.1.1 to 19.2.1. Hosts from 18.4.4 to 19.1.x stay on 1.27.x.
+- The dashboard (`/fabric`) and the focused conversation (`/fabric chat`) open as full-screen overlays (`{ overlay: true, fullscreen: true }`). The old pi-tui positioning options (94% by 90% centered for the dashboard) no longer exist on the host.
+- The conversation transcript is drawn by Fabric: the host no longer exposes its message, tool and summary components to extensions (none of the 1881 module ids in the 19.2.1 binary is under `pi-coding-agent/ui`). User prompts sit on the user message background, assistant text and thinking go through pi-tui Markdown, a tool with its own `renderCall` or `renderResult` (such as `fabric_exec`) draws itself, and other tools show a compact card with arguments and a result that the tool-expand key unfolds. Images inside tool results are no longer shown there, and `terminal.showImages` is no longer read.
+- Mouse wheel scrolling in the conversation reaches Fabric through the host when OMP mouse reporting (`tui.mouse`) is on. Fabric no longer switches the terminal into mouse mode itself; with `tui.mouse` off, a terminal that turns the wheel into arrow keys on the alternate screen scrolls through the line keys.
+
+### Added
+
+- `src/ui/tui/`: Fabric's own row primitives (`TextBlock`, `Stack`, `BlankRows`), a single and multi-line `TextField`, `SelectList` and `SettingsList`. Keys come from the pi-tui widget keymap that OMP keeps in sync with the user's keybindings (`select.*`, `editor.*`), and application actions (`app.tools.expand`, `app.message.followUp`, `tui.editor.pageUp`) from the host `KeybindingsManager`.
+- `mountView` mounts a Fabric view as a pi-tui `canvas` node with a role painter and role widget, so key and paste events reach the view, repaints follow a signal, and wheel events reach `handleWheel` through the node's hit region.
+- A Fabric view that throws while drawing shows one row, `⚠ Fabric view failed to render: <message>`, and reports the error once per failure streak; a throw while handling a key, paste or wheel event is reported the same way. The host only contains errors of the rows objects it mounts, and Fabric mounts its dashboard and conversation itself.
+
+### Removed
+
+- `src/ui/symbol-theme.ts`, the copied pi-tui symbol table. Styling goes through the host theme (`theme.style("strong", …)` for bold), and diff backgrounds derive from `theme.hex` of `toolDiffAdded`, `toolDiffRemoved`, `toolSuccessBg` and `toolErrorBg`.
+- `tests/fabric-exec-transcript-block.test.ts`, which tested the host `ToolExecutionComponent` that 19.2 removed.
+
+### Notes
+
+- Live smoke on OMP 19.2.1 in tmux (160x45): the `/fabric` dashboard overview, topology and detail views, `/fabric settings` with section submenus and search, the approval dialog for `omp.bash` (Allow once ran the call), and `/fabric chat` on a spawned child agent (transcript, PageUp to older activity, the target picker, typing, Escape to close). Headless `omp -p` with 1.27.2 has no `fabric_exec`; this build runs it.
+- Frame cost, same workload, median ms per frame from main (19.1.1) to this release: widget 0.0089 to 0.0087, dashboard overview 0.1616 to 0.1665, dashboard detail 0.1268 to 0.1329, conversation of 60 messages cold 0.5507 to 0.5772 and warm 0.3488 to 0.0448. Warm conversation frames with 20 tool results of 80 KB and a 2 MB image fell from 7.6032 to under 0.05 after the transcript block cache moved to input identity with eviction.
+- Review: Agent Hendra asked in round 1 for the dashboard view to be disposed on close (its topology animation kept an 80 ms interval alive after closing), for view error containment, and for a cheaper transcript cache; round 2 approved 6a3e1801. Controller seam tests fail without the dispose (13 renders after close) and without the error containment.
+- CI: Test run 45935666376 at 6a3e1801 (#26) and main Test run 45936254716 at the code commit 9b885f78, green on ubuntu and windows.
 
 ## 1.27.2
 

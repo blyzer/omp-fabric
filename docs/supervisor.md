@@ -1,0 +1,132 @@
+# Supervisor steps
+
+The `supervisor` provider runs durable steps as jobs on an
+[omp-supervisor](https://github.com/Xytronix/omp-supervisor) hub and keeps a
+step ledger in the project mesh. The hub owns execution: SSH machines, agent
+backends, follow-up schedules, deadlines, cost limits and recovery after the
+hub restarts. Fabric records what it asked for and which job answers it. This
+is design B in [Durable steps](durable-steps-proposal.md).
+
+The provider is off by default. It needs `supervisor.enabled`, the mesh
+(`mesh.enabled`), and a hub that supports `idempotency_key` on `run` and
+`schedule`.
+
+## Connection
+
+Fabric reaches the hub the same way the omp-supervisor plugin does, so a
+machine already set up for the plugin needs no Fabric-specific settings.
+
+| Value | Source, first match wins |
+| --- | --- |
+| Hub URL | `SUPERVISOR_URL`, the `url` field in `~/.omp/agent/supervisor-connection.json`, `http://127.0.0.1:$SUPERVISOR_PORT` (default port 18200) |
+| Hub token | `SUPERVISOR_TOKEN`, the connection file `token`, then the local registry token file (only for the local default hub) |
+| MCP URL | `SUPERVISOR_MCP_URL`, then `<hub URL>/mcp` |
+| Caller token | `SUPERVISOR_CALLER_TOKEN`, the connection file `caller_token` |
+
+The bearer token is sent only when the MCP URL has the hub URL's origin.
+
+## Actions
+
+- `supervisor.start({ stepId, prompt, ... })` starts a step.
+  - Optional fields: `machine`, `model`, `thinking`, `cwd`, `maxTime`,
+    `title`, `tools` and `maxCost`.
+  - With `after: "<stepId>"` the step becomes a Supervisor schedule that runs
+    when the other step's job ends. It inherits that job's machine, tools and
+    cost limit.
+- `supervisor.status({ stepId })` asks the hub about the step and records the
+  answer. It never launches anything.
+- `supervisor.result({ stepId, maxChars? })` reads the job's report. A
+  finished job settles the step.
+- `supervisor.cancel({ stepId })` cancels the running job, or the schedule
+  before it fires.
+- `supervisor.list({ state?, limit? })` reads the ledger without contacting
+  the hub.
+
+## Ledger and idempotency
+
+Each step is the mesh key `supervisor/steps/<stepId>`. Its state is one of the
+following:
+
+| State | Meaning |
+| --- | --- |
+| `pending` | Recorded; the hub has not confirmed the launch |
+| `launched` | The hub returned a job (or a schedule that has not fired yet) |
+| `settled` | The job ended (`done`, `error` or `canceled`) |
+| `failed` | The hub refused the launch, or the schedule was canceled |
+| `indeterminate` | The hub restarted mid-launch; a job may or may not exist |
+
+`start` works in three steps:
+
+1. It CAS-creates the row as `pending` with the exact request.
+2. It calls the hub with `idempotency_key: fabric/<mesh namespace>/<stepId>`.
+3. It CAS-records the returned id.
+
+If Fabric crashes or loses the answer between steps 1 and 3, calling `start`
+again with the same `stepId` and request resends the stored request. The hub
+returns the original job and launches nothing new.
+
+Other behaviour:
+
+- A different request under an existing `stepId` is refused.
+- A `failed` step is retried, because the hub released its key.
+- An `indeterminate` step is never retried. Inspect the hub's jobs, then use a
+  new `stepId`.
+- The mesh namespace is derived from the mesh root, so two projects that share
+  a hub and an anonymous caller scope cannot collide.
+
+Every state change also publishes an event on the mesh topic
+`fabric.supervisor`.
+
+## Completion callbacks
+
+With a callback receiver, finished steps settle without anyone calling
+`supervisor.status`. The hub posts to the receiver when a job ends, and the
+receiver writes the outcome to the ledger.
+
+Configure it in `.omp/fabric.json` (both keys are file-only):
+
+```json
+{
+  "supervisor": {
+    "enabled": true,
+    "callbackTarget": "fabric-myproject",
+    "callbackPort": 18210
+  }
+}
+```
+
+Then register the receiver with the hub. Add an entry to the hub's
+`SUPERVISOR_CALLBACK_WEBHOOKS`, using the key from
+`~/.omp/fabric/supervisor-callback.key` (`OMP_FABRIC_SUPERVISOR_CALLBACK_KEY_FILE`
+overrides the path):
+
+```json
+[{ "id": "fabric-myproject", "url": "http://127.0.0.1:18210/fabric/supervisor/callback", "key": "<key file contents>" }]
+```
+
+Fabric creates the key file (mode 0600) the first time a session loads this
+configuration. Restart the hub after editing its environment.
+
+How it runs:
+
+- The receiver lives in the Fabric resident host and listens on `127.0.0.1`
+  only, so the hub must run on the same machine. Jobs it runs on SSH machines
+  still call back, because the hub sends the callback.
+- Launching a step with a callback starts this session's resident host if it
+  is not running. A new session also starts it when the ledger still holds
+  launched steps that wait for callbacks.
+- One resident host per project holds the port. It stays up while any launched
+  step waits for its callback, and exits after the usual idle grace once none
+  does. Another host retries the port every 10 seconds while it runs.
+- Each callback must carry the key as a bearer token. A `job.terminal` callback
+  settles every step linked to that job. For a schedule step whose job is not
+  known yet, the receiver asks the hub for the schedule's child job first.
+- Callbacks are delivered at least once, and settling the same step twice
+  changes nothing. A failed ledger write answers 503, so the hub retries.
+- When the receiver starts listening, it refreshes every launched step once,
+  which settles steps whose callback arrived while nothing listened. After the
+  hub runs out of retries (about two hours), this refresh or a
+  `supervisor.status` call is the only way the step settles.
+
+`callbackTarget` alone asks the hub for callbacks and starts no receiver. Use
+it for an `agt_` target or a receiver outside Fabric.

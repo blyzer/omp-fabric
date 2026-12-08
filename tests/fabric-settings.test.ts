@@ -2,7 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setAgentDir } from "@oh-my-pi/pi-utils";
-import type { ExtensionContext, Theme } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { Theme } from "@oh-my-pi/pi-tui/theme/contract";
+import { testTheme } from "./test-theme.js";
 import { describe, expect, it, vi } from "vitest";
 import type { CapturedToolCatalog } from "../src/capture/catalog.js";
 import { DEFAULT_FABRIC_CONFIG, loadFabricConfig, normalizeFabricConfig } from "../src/config.js";
@@ -19,11 +21,11 @@ import {
   populateClaudeModelSource,
 } from "../src/ui/settings.js";
 
-const theme = {
+const theme = testTheme({
   fg: (_color: string, text: string) => text,
   bg: (_color: string, text: string) => text,
   bold: (text: string) => text,
-} as unknown as Theme;
+});
 
 const borderLine = (width: number): string => "─".repeat(width);
 
@@ -242,12 +244,13 @@ describe("FabricSettingsComponent", () => {
       "Memory",
       "Speculation",
       "Judgment",
+      "Supervisor",
       "Image",
       "Code previews",
     ]) {
       expect(labels).toContain(label);
     }
-    expect(items.length).toBe(19);
+    expect(items.length).toBe(20);
   });
 
   it("marks submenu rows with a drill-in marker and leaves inline toggles plain", () => {
