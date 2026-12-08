@@ -28,7 +28,7 @@ and `README.md` in Xytronix/omp-supervisor at `1bd2673` (v0.6.0).
 
 - `residency: "durable"` actors and one-shot agents move to one hidden
   **resident host per Fabric root**. The host is a detached
-  `omp --mode rpc --no-session --no-tools --extension omp-entry.js` started by
+  `omp --mode rpc --no-session --no-extensions --no-skills --no-lsp --extension omp-entry.js` started by
   `launcher.js` **on the local machine**.
 - Control goes through files under `<meshRoot>/residency/<digest(rootId)>/`:
   `config.json`, `owner.json`, `requests/`, `responses/`, a lock file.

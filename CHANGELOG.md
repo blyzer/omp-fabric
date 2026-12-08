@@ -12,6 +12,8 @@
 
 ### Fixed
 
+- The durable resident host never started: its launcher passed `--no-tools` together with `--extension`, which OMP refuses ("--no-tools cannot be combined with --extension"). The launcher now passes `--no-extensions`, `--no-skills` and `--no-lsp` instead, and the durable residency tests pass again.
+- A worker given an empty tool allowlist together with the Fabric extension would have passed the same refused `--no-tools` and `-e` pair. It now passes `--tools fabric_exec`, which keeps every built-in tool off. Agents started through the agent manager were not affected: whenever they load the extension, their allowlist already holds `fabric_exec`.
 - A host that passes `systemPrompt` as one string made the `before_agent_start` handlers throw `event.systemPrompt.join is not a function`. A string is now read as a single prompt part.
 
 ## 1.28.1
