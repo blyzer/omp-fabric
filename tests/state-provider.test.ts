@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_FABRIC_CONFIG } from "../src/config.js";
 import { MeshStore, type MeshIdentity } from "../src/mesh/store.js";
 import {
   COMPLEXITY_KEY_PREFIX,
@@ -1078,8 +1079,13 @@ describe("StateStore", () => {
     ]);
   });
 
-  it("retains a current certificate past the default 500-event read window", async () => {
-    const mesh = createStore(500);
+  // The maxReadEvents=5 test above covers the same logic quickly. This one
+  // checks it at the real default window, so it publishes one more event than
+  // the window holds: 500+ locked mesh appends at roughly 15-30 ms each on
+  // macOS, well past vitest's 5 s default.
+  it("retains a current certificate past the default read window", { timeout: 60_000 }, async () => {
+    const defaultWindow = DEFAULT_FABRIC_CONFIG.mesh.maxReadEvents;
+    const mesh = createStore(defaultWindow);
     const store = new StateStore(mesh);
     const transition = await store.transition(
       {
@@ -1091,7 +1097,7 @@ describe("StateStore", () => {
       identity,
     );
     expect((await store.verify({ cwd: os.tmpdir(), identity })).certified).toBe(true);
-    for (let index = 0; index < 501; index++) {
+    for (let index = 0; index <= defaultWindow; index++) {
       await mesh.publish({
         topic: STATE_TOPIC,
         kind: "retention.noise",
