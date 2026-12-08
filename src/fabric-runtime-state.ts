@@ -109,7 +109,9 @@ import { CapturedToolsProvider } from "./providers/captured-tools-provider.js";
 import { CodemapProvider } from "./providers/codemap-provider.js";
 import { SupervisorProvider } from "./providers/supervisor-provider.js";
 import { SupervisorClient } from "./supervisor/client.js";
+import type { ResidentSupervisorCallbackConfig } from "./residency/protocol.js";
 import { SupervisorSteps } from "./supervisor/steps.js";
+import { defaultCallbackKeyPath, loadOrCreateCallbackKey } from "./supervisor/callback-receiver.js";
 import { ImageProvider } from "./providers/image-provider.js";
 import { JudgmentProvider } from "./providers/judgment-provider.js";
 import { FabricJudgmentLane } from "./judgment/lane.js";
@@ -194,6 +196,8 @@ export class FabricRuntimeState {
   #control: FabricControlPlane | undefined;
   #lifecycle: LifecycleBroker | undefined;
   #residency: ResidencyClient | undefined;
+  #supervisorSteps: SupervisorSteps | undefined;
+  #supervisorCallback: ResidentSupervisorCallbackConfig | undefined;
   #agentsProvider: AgentsProvider | undefined;
   #judgment: FabricJudgmentLane | undefined;
   #compact: CompactController | undefined;
@@ -265,6 +269,12 @@ export class FabricRuntimeState {
   // Speculative PTC: the store is the epoch-checked promise cache consumed by
   // ActionRegistry.invoke; the tap watches fabric_exec argument streaming and
   // launches literal-args Tier-A calls early (docs/speculation.md).
+  /** Starts this root's resident host, whose receiver settles steps from hub callbacks. */
+  #ensureSupervisorCallbackHost(): void {
+    if (!this.#supervisorCallback) return;
+    void this.#residency?.ensureHost().catch(() => undefined);
+  }
+
   #wireSpeculation(): void {
     const config = this.#config;
     const registry = this.#registry;
@@ -643,18 +653,38 @@ export class FabricRuntimeState {
       this.#registry.markUnavailable("mesh", `${meshDisabled} to enable mesh.* actions`);
       this.#registry.markUnavailable("state", `${meshDisabled}; state.* actions run on the mesh`);
     }
+    this.#supervisorSteps = undefined;
+    this.#supervisorCallback = undefined;
     if (this.#config.supervisor.enabled && this.#config.mesh.enabled) {
       const supervisorConfig = this.#config.supervisor;
+      if (supervisorConfig.callbackTarget && supervisorConfig.callbackPort !== undefined) {
+        const callbackKeyPath = defaultCallbackKeyPath();
+        try {
+          // Created now so the key exists before the hub is configured.
+          loadOrCreateCallbackKey(callbackKeyPath);
+          this.#supervisorCallback = {
+            timeoutMs: supervisorConfig.timeoutMs,
+            callbackTarget: supervisorConfig.callbackTarget,
+            callbackPort: supervisorConfig.callbackPort,
+            callbackKeyPath,
+          };
+        } catch {
+          // Without a key there is no receiver; status and result still settle steps.
+        }
+      }
+      const supervisorSteps = new SupervisorSteps({
+        client: new SupervisorClient({ timeoutMs: supervisorConfig.timeoutMs }),
+        store: this.#mesh!,
+        identity,
+        ...(supervisorConfig.callbackTarget ? { callbackTarget: supervisorConfig.callbackTarget } : {}),
+        onCallbackStepLaunched: () => this.#ensureSupervisorCallbackHost(),
+      });
+      this.#supervisorSteps = supervisorSteps;
       await installBuiltin(createProviderComponent({
         provider: "supervisor",
         description: "Durable steps on an omp-supervisor hub",
         requires: ["mesh.get"],
-        create: () => new SupervisorProvider(new SupervisorSteps({
-          client: new SupervisorClient({ timeoutMs: supervisorConfig.timeoutMs }),
-          store: this.#mesh!,
-          identity,
-          ...(supervisorConfig.callbackTarget ? { callbackTarget: supervisorConfig.callbackTarget } : {}),
-        })),
+        create: () => new SupervisorProvider(supervisorSteps),
       }));
     } else {
       this.#registry.markUnavailable(
@@ -962,6 +992,7 @@ export class FabricRuntimeState {
               process.env.OMP_FABRIC_VEDA_BINARY ?? this.#config.agents.veda.binary,
             models: ompModelState(),
             modelGuidance: [],
+            ...(this.#supervisorCallback ? { supervisor: this.#supervisorCallback } : {}),
           },
           mesh: this.#mesh,
           participants: this.#participants,
@@ -970,6 +1001,8 @@ export class FabricRuntimeState {
           ...(this.#paths ? { hostPath: this.#paths.residentHost } : {}),
         })
       : undefined;
+    // Steps launched by an earlier session may still wait for callbacks.
+    if (this.#supervisorSteps?.hasOpenCallbackSteps()) this.#ensureSupervisorCallbackHost();
     const firstSeenAgents = new Map<string, number>();
     if (mainAgent.local) {
       this.#participants.registerSource(() => [

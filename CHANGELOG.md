@@ -5,6 +5,7 @@
 ### Added
 
 - A `supervisor` provider runs durable steps as omp-supervisor jobs, on the hub's machine, an SSH target, or after another step through a Supervisor schedule. Each step is recorded in the mesh as `supervisor/steps/<stepId>` before the hub is called and is launched with an idempotency key, so retrying `supervisor.start` after a crash or a lost answer returns the original job instead of launching a second one. It is off by default (`supervisor.enabled`), needs the mesh, and needs a hub that accepts `idempotency_key`.
+- With `supervisor.callbackTarget` and `supervisor.callbackPort`, the resident host runs a loopback receiver for the hub's completion callbacks, so finished steps settle in the ledger without polling. The host stays up while a launched step waits for its callback, and refreshes launched steps once when it starts listening.
 
 ### Changed
 

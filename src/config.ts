@@ -341,6 +341,11 @@ interface FabricSupervisorConfig {
    * `notify_on_completion`: a callback webhook id or an exact `agt_` id. File-only.
    */
   callbackTarget?: string;
+  /**
+   * Loopback port of the resident host's callback receiver. With callbackTarget,
+   * finished steps settle from hub callbacks without polling. File-only.
+   */
+  callbackPort?: number;
 }
 
 export interface FabricModelsConfig {
@@ -824,6 +829,13 @@ export const normalizeFabricConfig = (input: Record<string, unknown>): FabricCon
   const supervisor = objectValue(input.supervisor);
   const supervisorCallbackTarget =
     typeof supervisor.callbackTarget === "string" ? supervisor.callbackTarget.trim().slice(0, 256) : "";
+  const supervisorCallbackPort =
+    typeof supervisor.callbackPort === "number" &&
+    Number.isInteger(supervisor.callbackPort) &&
+    supervisor.callbackPort >= 1_024 &&
+    supervisor.callbackPort <= 65_535
+      ? supervisor.callbackPort
+      : undefined;
   const judgmentGates = objectValue(judgment.gates);
   const configuredExecutorRuntime = executorRuntimeValue(
     executor.runtime,
@@ -1522,6 +1534,7 @@ export const normalizeFabricConfig = (input: Record<string, unknown>): FabricCon
         600_000,
       ),
       ...(supervisorCallbackTarget ? { callbackTarget: supervisorCallbackTarget } : {}),
+      ...(supervisorCallbackPort !== undefined ? { callbackPort: supervisorCallbackPort } : {}),
     },
     codePreview: normalizeCodePreviewSettings(input.codePreview),
   };

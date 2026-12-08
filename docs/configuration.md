@@ -551,6 +551,7 @@ Mesh topics, shared state, and the participant directory remain project-scoped. 
 - `supervisor.enabled` (default `false`) exposes the `supervisor.*` actions. It also needs `mesh.enabled`, because the step ledger lives in the mesh.
 - `supervisor.timeoutMs` (1000-600000, default 60000) bounds one Supervisor MCP request.
 - `supervisor.callbackTarget` (file-only, unset by default) is passed as `parent_agent_id` with `notify_on_completion` on every launch. Use a callback webhook id from the hub's `SUPERVISOR_CALLBACK_WEBHOOKS`, or an exact `agt_` id.
+- `supervisor.callbackPort` (file-only, 1024-65535, unset by default) starts a callback receiver on that loopback port in the resident host, so finished steps settle without polling. It needs `callbackTarget` and a matching hub entry; see [Completion callbacks](supervisor.md#completion-callbacks).
 
 ## Image
 
@@ -573,7 +574,7 @@ Every key that carries a default value is editable under `/fabric settings`, wit
 
 `compaction.thresholds` and `compaction.tokenThresholds` are per-model maps. **Compaction → Threshold** edits the entry for the active session model and writes both maps; entries for other models are set in the file.
 
-Three path overrides carry no default value and stay file-only as well: `memory.indexDir`, `mesh.root`, and `mcp.configPath`. So does `supervisor.callbackTarget`, which names a hub-side callback target.
+Three path overrides carry no default value and stay file-only as well: `memory.indexDir`, `mesh.root`, and `mcp.configPath`. So do `supervisor.callbackTarget` and `supervisor.callbackPort`, which must match an entry in the hub's environment.
 
 ## Compaction
 

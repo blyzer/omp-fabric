@@ -79,12 +79,54 @@ Every state change also publishes an event on the mesh topic
 
 ## Completion callbacks
 
-Set `supervisor.callbackTarget` to have the hub notify you when a step's job
-ends. The target is either a callback webhook id configured in the hub's
-`SUPERVISOR_CALLBACK_WEBHOOKS`, or the exact `agt_` id of a registered session.
-Fabric then sends `notify_on_completion` with `parent_agent_id` set to that
-target.
+With a callback receiver, finished steps settle without anyone calling
+`supervisor.status`. The hub posts to the receiver when a job ends, and the
+receiver writes the outcome to the ledger.
 
-Callbacks are delivered at least once and can run out of retries while Fabric
-is down. Treat them as a wake-up, and confirm the outcome with
-`supervisor.status`.
+Configure it in `.omp/fabric.json` (both keys are file-only):
+
+```json
+{
+  "supervisor": {
+    "enabled": true,
+    "callbackTarget": "fabric-myproject",
+    "callbackPort": 18210
+  }
+}
+```
+
+Then register the receiver with the hub. Add an entry to the hub's
+`SUPERVISOR_CALLBACK_WEBHOOKS`, using the key from
+`~/.omp/fabric/supervisor-callback.key` (`OMP_FABRIC_SUPERVISOR_CALLBACK_KEY_FILE`
+overrides the path):
+
+```json
+[{ "id": "fabric-myproject", "url": "http://127.0.0.1:18210/fabric/supervisor/callback", "key": "<key file contents>" }]
+```
+
+Fabric creates the key file (mode 0600) the first time a session loads this
+configuration. Restart the hub after editing its environment.
+
+How it runs:
+
+- The receiver lives in the Fabric resident host and listens on `127.0.0.1`
+  only, so the hub must run on the same machine. Jobs it runs on SSH machines
+  still call back, because the hub sends the callback.
+- Launching a step with a callback starts this session's resident host if it
+  is not running. A new session also starts it when the ledger still holds
+  launched steps that wait for callbacks.
+- One resident host per project holds the port. It stays up while any launched
+  step waits for its callback, and exits after the usual idle grace once none
+  does. Another host retries the port every 10 seconds while it runs.
+- Each callback must carry the key as a bearer token. A `job.terminal` callback
+  settles every step linked to that job. For a schedule step whose job is not
+  known yet, the receiver asks the hub for the schedule's child job first.
+- Callbacks are delivered at least once, and settling the same step twice
+  changes nothing. A failed ledger write answers 503, so the hub retries.
+- When the receiver starts listening, it refreshes every launched step once,
+  which settles steps whose callback arrived while nothing listened. After the
+  hub runs out of retries (about two hours), this refresh or a
+  `supervisor.status` call is the only way the step settles.
+
+`callbackTarget` alone asks the hub for callbacks and starts no receiver. Use
+it for an `agt_` target or a receiver outside Fabric.

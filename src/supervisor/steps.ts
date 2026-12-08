@@ -66,7 +66,14 @@ export interface SupervisorStepsOptions {
   store: MeshStore;
   identity: MeshIdentity;
   callbackTarget?: string;
+  /** Called after a step that asked for a completion callback is launched. */
+  onCallbackStepLaunched?: (step: SupervisorStepRecord) => void;
 }
+
+const CAS_RETRIES = 3;
+
+const isCasConflict = (error: unknown): boolean =>
+  error instanceof Error && error.message.includes("compare-and-swap failed");
 
 const stepKey = (stepId: string): string => `${SUPERVISOR_STEP_PREFIX}${stepId}`;
 
@@ -101,6 +108,7 @@ export class SupervisorSteps {
   readonly #store: MeshStore;
   readonly #identity: MeshIdentity;
   readonly #callbackTarget: string | undefined;
+  readonly #onCallbackStepLaunched: ((step: SupervisorStepRecord) => void) | undefined;
   readonly #namespace: string;
 
   constructor(options: SupervisorStepsOptions) {
@@ -108,6 +116,7 @@ export class SupervisorSteps {
     this.#store = options.store;
     this.#identity = options.identity;
     this.#callbackTarget = options.callbackTarget;
+    this.#onCallbackStepLaunched = options.onCallbackStepLaunched;
     // Keys are scoped per caller token on the hub, and anonymous callers share
     // one scope; the mesh root keeps two projects' step ids apart.
     this.#namespace = stableJsonHash(options.store.root).slice(0, 16);
@@ -238,6 +247,72 @@ export class SupervisorSteps {
     return { step: await this.refresh(stepId, signal), response };
   }
 
+  /** Launched steps that asked the hub for a completion callback. */
+  hasOpenCallbackSteps(): boolean {
+    return this.#scan().some((record) => record.state === "launched" && record.request.notify_on_completion === true);
+  }
+
+  /**
+   * Applies one `job.terminal` callback. Steps already linked to the job settle
+   * directly; when none is, launched schedule steps are refreshed once, because
+   * a schedule's child job id is only learned from the hub. Idempotent: a
+   * repeated callback finds the step settled and changes nothing.
+   */
+  async settleFromCallback(jobId: string, status: string, signal?: AbortSignal): Promise<string[]> {
+    const linked = this.#scan().filter((record) => record.jobId === jobId);
+    if (linked.length === 0) {
+      for (const record of this.#scan()) {
+        if (record.kind !== "schedule" || record.state !== "launched" || record.jobId !== undefined) continue;
+        const refreshed = await this.refresh(record.stepId, signal).catch(() => undefined);
+        if (refreshed?.jobId === jobId) linked.push(refreshed);
+      }
+    }
+    const settled: string[] = [];
+    for (const record of linked) {
+      const next = await this.#update(record.stepId, (current) =>
+        current.jobId === jobId && current.state === "launched" ? this.#observeJob(current, status) : current);
+      if (next.state === "settled") settled.push(next.stepId);
+    }
+    return settled;
+  }
+
+  /** Refreshes every launched step once; used when a callback receiver starts. */
+  async reconcileOpen(signal?: AbortSignal): Promise<{ refreshed: number; failed: number }> {
+    let refreshed = 0;
+    let failed = 0;
+    for (const record of this.#scan()) {
+      if (record.state !== "launched") continue;
+      try {
+        await this.refresh(record.stepId, signal);
+        refreshed++;
+      } catch {
+        failed++;
+      }
+    }
+    return { refreshed, failed };
+  }
+
+  #scan(): SupervisorStepRecord[] {
+    return this.#store
+      .listAll(SUPERVISOR_STEP_PREFIX)
+      .map(asRecord)
+      .filter((record): record is SupervisorStepRecord => record !== undefined);
+  }
+
+  async #update(
+    stepId: string,
+    mutate: (record: SupervisorStepRecord) => SupervisorStepRecord,
+  ): Promise<SupervisorStepRecord> {
+    for (let attempt = 1; ; attempt++) {
+      const { record, version } = this.#required(stepId);
+      try {
+        return await this.#save(record, version, mutate(record));
+      } catch (error) {
+        if (!isCasConflict(error) || attempt >= CAS_RETRIES) throw error;
+      }
+    }
+  }
+
   #request(stepId: string, input: SupervisorStartInput): {
     kind: SupervisorStepKind;
     request: Record<string, unknown>;
@@ -317,7 +392,15 @@ export class SupervisorSteps {
     if (record.kind === "run" && !jobId) {
       throw new Error(`Supervisor run returned no job id for step ${record.stepId}`);
     }
-    return this.#save(record, version, next);
+    const saved = await this.#save(record, version, next);
+    if (saved.request.notify_on_completion === true) {
+      try {
+        this.#onCallbackStepLaunched?.(saved);
+      } catch {
+        // The receiver is best-effort; status and result still settle the step.
+      }
+    }
+    return saved;
   }
 
   #observeJob(record: SupervisorStepRecord, status: string | undefined): SupervisorStepRecord {

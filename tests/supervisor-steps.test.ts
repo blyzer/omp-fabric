@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
+import { normalizeFabricConfig } from "../src/config.js";
 import { MeshStore, type MeshIdentity } from "../src/mesh/store.js";
 import type { FabricInvocationContext } from "../src/protocol.js";
 import { SupervisorProvider } from "../src/providers/supervisor-provider.js";
@@ -13,6 +14,11 @@ import {
   SupervisorTransportError,
 } from "../src/supervisor/client.js";
 import { SUPERVISOR_STEP_TOPIC, SupervisorSteps } from "../src/supervisor/steps.js";
+import {
+  loadOrCreateCallbackKey,
+  SUPERVISOR_CALLBACK_PATH,
+  SupervisorCallbackReceiver,
+} from "../src/supervisor/callback-receiver.js";
 
 const roots: string[] = [];
 const identity: MeshIdentity = { id: "session:test", name: "main", kind: "main", sessionId: "test" };
@@ -360,5 +366,148 @@ describe("supervisor provider", () => {
     await provider.invoke("start", { stepId: "s1", prompt: "p" }, context);
     expect(await provider.invoke("list", { state: "launched" }, context)).toMatchObject({ steps: [{ stepId: "s1" }] });
     expect(await provider.invoke("list", { state: "settled" }, context)).toEqual({ steps: [] });
+  });
+});
+
+describe("supervisor callback receiver", () => {
+  const KEY = "k".repeat(64);
+  const receivers: SupervisorCallbackReceiver[] = [];
+  afterEach(async () => {
+    for (const receiver of receivers.splice(0)) await receiver.close();
+  });
+
+  const listen = async (steps: SupervisorSteps, options: { port?: number; now?: () => number } = {}) => {
+    const receiver = new SupervisorCallbackReceiver({ steps, port: options.port ?? 0, key: KEY, ...(options.now ? { now: options.now } : {}) });
+    receivers.push(receiver);
+    const bound = await receiver.start();
+    return { receiver, bound };
+  };
+
+  const post = async (
+    receiver: SupervisorCallbackReceiver,
+    body: unknown,
+    init: { key?: string; method?: string; path?: string } = {},
+  ) => {
+    const response = await fetch(`http://127.0.0.1:${receiver.address()!.port}${init.path ?? SUPERVISOR_CALLBACK_PATH}`, {
+      method: init.method ?? "POST",
+      headers: { Authorization: `Bearer ${init.key ?? KEY}`, "Content-Type": "application/json" },
+      ...(init.method === "GET" ? {} : { body: typeof body === "string" ? body : JSON.stringify(body) }),
+    });
+    return { status: response.status, body: await response.json() as Record<string, unknown> };
+  };
+
+  const waitFor = async (check: () => boolean): Promise<void> => {
+    const deadline = Date.now() + 2_000;
+    while (!check()) {
+      if (Date.now() > deadline) throw new Error("condition not met");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+
+  it("creates one private callback key and reuses it", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-fabric-callback-key-"));
+    roots.push(dir);
+    const keyPath = path.join(dir, "nested", "supervisor-callback.key");
+    const key = loadOrCreateCallbackKey(keyPath);
+    expect(key).toMatch(/^[0-9a-f]{64}$/);
+    expect(fs.statSync(keyPath).mode & 0o777).toBe(0o600);
+    expect(loadOrCreateCallbackKey(keyPath)).toBe(key);
+  });
+
+  it("settles a run step from its callback, idempotently", async () => {
+    const { hub, store, steps } = setup({ callbackTarget: "fabric-steps" });
+    await steps.start({ stepId: "build", prompt: "build" });
+    hub.finish("sub_1", "done");
+    expect(await steps.settleFromCallback("sub_1", "done")).toEqual(["build"]);
+    expect(steps.get("build")).toMatchObject({ state: "settled", jobStatus: "done" });
+    const eventsBefore = (await store.read({ topic: SUPERVISOR_STEP_TOPIC })).length;
+    expect(await steps.settleFromCallback("sub_1", "done")).toEqual(["build"]);
+    expect((await store.read({ topic: SUPERVISOR_STEP_TOPIC })).length).toBe(eventsBefore);
+  });
+
+  it("learns a schedule's child job from the hub when its callback arrives", async () => {
+    const { hub, steps } = setup({ callbackTarget: "fabric-steps" });
+    await steps.start({ stepId: "build", prompt: "build" });
+    await steps.start({ stepId: "ship", prompt: "ship", after: "build" });
+    hub.finish("sub_1");
+    hub.finish("sub_3", "error");
+    expect(await steps.settleFromCallback("sub_3", "error")).toEqual(["ship"]);
+    expect(steps.get("ship")).toMatchObject({ jobId: "sub_3", state: "settled", jobStatus: "error" });
+  });
+
+  it("accepts only authenticated job.terminal posts on its path", async () => {
+    const { steps } = setup({ callbackTarget: "fabric-steps" });
+    await steps.start({ stepId: "build", prompt: "build" });
+    const { receiver, bound } = await listen(steps);
+    expect(bound).toBe(true);
+    expect((await post(receiver, {}, { key: "wrong" })).status).toBe(401);
+    expect((await post(receiver, {}, { method: "GET" })).status).toBe(405);
+    expect((await post(receiver, {}, { path: "/other" })).status).toBe(404);
+    expect((await post(receiver, "{not json")).status).toBe(400);
+    expect(await post(receiver, { event: "job.started", id: "sub_1", status: "running" })).toEqual({ status: 202, body: { ignored: true } });
+    expect(steps.get("build")).toMatchObject({ state: "launched" });
+    expect(await post(receiver, { event: "job.terminal", id: "sub_1", status: "done", event_id: "sub_1:completion" }))
+      .toEqual({ status: 200, body: { jobId: "sub_1", settled: ["build"] } });
+    expect(steps.get("build")).toMatchObject({ state: "settled", jobStatus: "done" });
+  });
+
+  it("asks the hub to retry when the ledger write fails", async () => {
+    const failing = {
+      hasOpenCallbackSteps: () => false,
+      reconcileOpen: async () => ({ refreshed: 0, failed: 0 }),
+      settleFromCallback: async () => { throw new Error("disk full"); },
+    } as unknown as SupervisorSteps;
+    const { receiver } = await listen(failing);
+    expect((await post(receiver, { event: "job.terminal", id: "sub_9", status: "done" })).status).toBe(503);
+  });
+
+  it("keeps the host alive only while it holds the port and a callback step is open", async () => {
+    let now = 0;
+    const { hub, steps } = setup({ callbackTarget: "fabric-steps" });
+    const { receiver } = await listen(steps, { now: () => now });
+    expect(receiver.keepAlive()).toBe(false);
+    await steps.start({ stepId: "build", prompt: "build" });
+    now += 1_000;
+    expect(receiver.keepAlive()).toBe(true);
+    hub.finish("sub_1");
+    await post(receiver, { event: "job.terminal", id: "sub_1", status: "done" });
+    expect(receiver.keepAlive()).toBe(false);
+  });
+
+  it("leaves the port to the receiver that already holds it", async () => {
+    const { steps } = setup({ callbackTarget: "fabric-steps" });
+    const first = await listen(steps);
+    const second = await listen(steps, { port: first.receiver.address()!.port });
+    expect(second.bound).toBe(false);
+    expect(second.receiver.bound).toBe(false);
+  });
+
+  it("refreshes launched steps once when it starts listening", async () => {
+    const { hub, steps } = setup({ callbackTarget: "fabric-steps" });
+    await steps.start({ stepId: "build", prompt: "build" });
+    hub.finish("sub_1", "done");
+    await listen(steps);
+    await waitFor(() => steps.get("build")?.state === "settled");
+  });
+
+  it("does not launch anything when it receives a callback for an unknown job", async () => {
+    const { hub, steps } = setup({ callbackTarget: "fabric-steps" });
+    await steps.start({ stepId: "build", prompt: "build" });
+    const launches = hub.launches;
+    expect(await steps.settleFromCallback("sub_99", "done")).toEqual([]);
+    expect(hub.launches).toBe(launches);
+    expect(steps.get("build")).toMatchObject({ state: "launched" });
+  });
+});
+
+describe("supervisor configuration", () => {
+  it("is off by default and keeps the callback settings file-only and bounded", () => {
+    expect(normalizeFabricConfig({}).supervisor).toEqual({ enabled: false, timeoutMs: 60_000 });
+    expect(normalizeFabricConfig({
+      supervisor: { enabled: true, callbackTarget: " fabric-steps ", callbackPort: 18_210 },
+    }).supervisor).toEqual({ enabled: true, timeoutMs: 60_000, callbackTarget: "fabric-steps", callbackPort: 18_210 });
+    for (const callbackPort of [80, 70_000, 1.5, "18210"]) {
+      expect(normalizeFabricConfig({ supervisor: { callbackPort } }).supervisor.callbackPort).toBeUndefined();
+    }
   });
 });
