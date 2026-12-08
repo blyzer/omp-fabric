@@ -377,7 +377,14 @@ export class MeshStore {
     const results: (MeshEvent[] | Error)[] = [];
     const lines: string[] = [];
     let size: number;
-    const descriptor = fs.openSync(this.#eventsPath, "a+", 0o600);
+    // Read-write without O_APPEND: Windows refuses ftruncate (the repair) on a
+    // descriptor opened for append. The lock is held, so writing at the end
+    // offset below cannot race another writer.
+    const descriptor = fs.openSync(
+      this.#eventsPath,
+      fs.constants.O_RDWR | fs.constants.O_CREAT,
+      0o600,
+    );
     try {
       size = this.#repairOpenEventLog(descriptor, fs.fstatSync(descriptor).size);
       let sequence = Math.max(this.#readSequence(), this.#lastEventSequence(descriptor, size));
@@ -418,7 +425,7 @@ export class MeshStore {
         const payload = Buffer.from(`${lines.join("\n")}\n`, "utf8");
         let written = 0;
         while (written < payload.length) {
-          written += fs.writeSync(descriptor, payload, written, payload.length - written);
+          written += fs.writeSync(descriptor, payload, written, payload.length - written, size + written);
         }
         size += payload.length;
         atomicWrite(this.#counterPath, sequence);
