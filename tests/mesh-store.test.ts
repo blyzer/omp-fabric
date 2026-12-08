@@ -214,6 +214,88 @@ describe("MeshStore", () => {
   });
 });
 
+describe("MeshStore batched publishing", () => {
+  const eventsPath = (store: MeshStore): string => path.join(store.root, "events.jsonl");
+
+  it("writes an uncontended publish before publish() returns", () => {
+    const store = createStore();
+    void store.publish({ topic: "team.auth", from: identity, text: "now" });
+    expect(store.read()).toMatchObject([{ sequence: 1, text: "now" }]);
+  });
+
+  it("appends publishMany events in order with consecutive sequences in one write", async () => {
+    const store = createStore();
+    await store.publish({ topic: "team.auth", from: identity, text: "first" });
+    const writes = vi.spyOn(fs, "writeSync");
+    const events = await store.publishMany(
+      Array.from({ length: 5 }, (_, index) => ({ topic: "team.auth", from: identity, data: { index } })),
+    );
+    expect(writes).toHaveBeenCalledTimes(1);
+    writes.mockRestore();
+    expect(events.map((event) => event.sequence)).toEqual([2, 3, 4, 5, 6]);
+    expect(store.read().map((event) => event.data)).toEqual([undefined, ...[0, 1, 2, 3, 4].map((index) => ({ index }))]);
+    expect(await store.publishMany([])).toEqual([]);
+    expect(store.latestSequence()).toBe(6);
+  });
+
+  it("coalesces publishes queued behind an in-flight write into one append", async () => {
+    const store = createStore();
+    const writes = vi.spyOn(fs, "writeSync");
+    const events = await Promise.all(
+      Array.from({ length: 40 }, (_, index) => store.publish({ topic: "team.auth", from: identity, data: { index } })),
+    );
+    // The first publish writes at once; the other 39 queue behind it and share one append.
+    expect(writes).toHaveBeenCalledTimes(2);
+    writes.mockRestore();
+    expect(events.map((event) => event.sequence)).toEqual(Array.from({ length: 40 }, (_, index) => index + 1));
+    expect(events.map((event) => (event.data as { index: number }).index)).toEqual(
+      Array.from({ length: 40 }, (_, index) => index),
+    );
+    expect(fs.readFileSync(eventsPath(store), "utf8").trim().split("\n")).toHaveLength(40);
+  });
+
+  it("rejects only the group with an oversized event and gives it no sequence numbers", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "omp-fabric-mesh-"));
+    roots.push(root);
+    const store = new MeshStore(root, 1_024, 100);
+    void store.publish({ topic: "team.auth", from: identity, text: "holds the first write" });
+    const before = store.publish({ topic: "team.auth", from: identity, text: "before" });
+    const oversized = store.publishMany([
+      { topic: "team.auth", from: identity, text: "fits" },
+      { topic: "team.auth", from: identity, text: "x".repeat(2_048) },
+    ]);
+    const after = store.publish({ topic: "team.auth", from: identity, text: "after" });
+    await expect(oversized).rejects.toThrow("Mesh event exceeds 1024 bytes");
+    expect((await before).sequence).toBe(2);
+    expect((await after).sequence).toBe(3);
+    expect(store.read().map((event) => event.text)).toEqual(["holds the first write", "before", "after"]);
+  });
+
+  it("rejects invalid input before queueing anything", async () => {
+    const store = createStore();
+    await expect(store.publishMany([
+      { topic: "team.auth", from: identity, text: "ok" },
+      { topic: "not a topic!", from: identity },
+    ])).rejects.toThrow("Invalid Fabric mesh topic");
+    await expect(store.publishMany(
+      Array.from({ length: 1_001 }, () => ({ topic: "team.auth", from: identity })),
+    )).rejects.toThrow("at most 1000 events");
+    expect(store.read()).toEqual([]);
+  });
+
+  it("keeps sequences unique and gap-free across two stores on one mesh", async () => {
+    const first = createStore();
+    const second = new MeshStore(first.root, 64 * 1024, 100);
+    const events = await Promise.all(
+      Array.from({ length: 30 }, (_, index) =>
+        (index % 2 === 0 ? first : second).publish({ topic: "team.auth", from: identity, data: { index } })),
+    );
+    const sequences = events.map((event) => event.sequence).sort((left, right) => left - right);
+    expect(sequences).toEqual(Array.from({ length: 30 }, (_, index) => index + 1));
+    expect(first.read({ limit: 100 })).toHaveLength(30);
+  });
+});
+
 describe("MeshStore lock recovery", () => {
   const holdLock = (store: MeshStore, owner?: string): string => {
     const lockPath = path.join(store.root, ".lock");

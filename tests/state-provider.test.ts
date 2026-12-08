@@ -1079,11 +1079,11 @@ describe("StateStore", () => {
     ]);
   });
 
-  // The maxReadEvents=5 test above covers the same logic quickly. This one
-  // checks it at the real default window, so it publishes one more event than
-  // the window holds: 500+ locked mesh appends at roughly 15-30 ms each on
-  // macOS, well past vitest's 5 s default.
-  it("retains a current certificate past the default read window", { timeout: 60_000 }, async () => {
+  // The maxReadEvents=5 test above covers the same logic. This one checks it
+  // at the real default window, so it publishes one more event than the window
+  // holds. publishMany appends them under one lock hold; one publish per event
+  // took 13-15 s on macOS.
+  it("retains a current certificate past the default read window", async () => {
     const defaultWindow = DEFAULT_FABRIC_CONFIG.mesh.maxReadEvents;
     const mesh = createStore(defaultWindow);
     const store = new StateStore(mesh);
@@ -1097,14 +1097,14 @@ describe("StateStore", () => {
       identity,
     );
     expect((await store.verify({ cwd: os.tmpdir(), identity })).certified).toBe(true);
-    for (let index = 0; index <= defaultWindow; index++) {
-      await mesh.publish({
+    await mesh.publishMany(
+      Array.from({ length: defaultWindow + 1 }, (_, index) => ({
         topic: STATE_TOPIC,
         kind: "retention.noise",
         from: identity,
         data: { index },
-      });
-    }
+      })),
+    );
 
     expect(store.get().head).toMatchObject({ transitionId: transition.event.id });
     expect(store.history().transitions).toMatchObject([
