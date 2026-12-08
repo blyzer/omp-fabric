@@ -23,6 +23,15 @@ export interface MeshEvent {
   createdAt: number;
 }
 
+export interface MeshPublishInput {
+  topic: string;
+  kind?: string;
+  from: MeshIdentity;
+  to?: string;
+  text?: string;
+  data?: unknown;
+}
+
 export interface MeshTailResult {
   events: MeshEvent[];
   nextOffset: number;
@@ -55,6 +64,11 @@ export interface MeshStoreOptions {
 const TOPIC_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/;
 const KEY_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,255}$/;
 const LOCK_TIMEOUT_MS = 10_000;
+// One lock hold appends at most this many queued events. A single
+// publishMany group is never split, so a hold can exceed it by one group.
+const PUBLISH_BATCH_EVENTS = 256;
+// publishMany writes its whole group under one lock hold; bound the group.
+const MAX_PUBLISH_MANY_EVENTS = 1_000;
 const STALE_LOCK_MS = 30_000;
 const DEFAULT_MAX_EVENT_LOG_BYTES = 64 * 1024 * 1024;
 const DEFAULT_RETAINED_EVENT_LOG_BYTES = 16 * 1024 * 1024;
@@ -216,6 +230,14 @@ const compactStateTombstones = (state: MeshStateFile, maxTombstones: number): vo
   state.tombstoneOrder = retainedKeys;
 };
 
+type PreparedEvent = Omit<MeshEvent, "id" | "sequence" | "createdAt">;
+
+interface PendingPublish {
+  events: PreparedEvent[];
+  resolve: (events: MeshEvent[]) => void;
+  reject: (error: unknown) => void;
+}
+
 export class MeshStore {
   readonly #eventsPath: string;
   readonly #statePath: string;
@@ -232,6 +254,8 @@ export class MeshStore {
   #stateRevision = 0;
   #generationCache: { fingerprint: string; value: number } | undefined;
   #idleTail: { fingerprint: string; cursors: Set<number> } | undefined;
+  #publishQueue: PendingPublish[] = [];
+  #publishing = false;
 
   constructor(
     readonly root: string,
@@ -268,40 +292,142 @@ export class MeshStore {
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   }
 
-  async publish(input: {
-    topic: string;
-    kind?: string;
-    from: MeshIdentity;
-    to?: string;
-    text?: string;
-    data?: unknown;
-  }): Promise<MeshEvent> {
+  /**
+   * Appends one event. A publish that finds no write in flight takes the lock
+   * at once, as before. Publishes made while a write is in flight queue up and
+   * are appended together under the next lock hold, with one append and one
+   * sequence-counter write for the whole batch.
+   */
+  publish(input: MeshPublishInput): Promise<MeshEvent> {
+    return this.publishMany([input]).then((events) => events[0]!);
+  }
+
+  /**
+   * Appends several events in order under one lock hold, with consecutive
+   * sequence numbers. All of them are written, or none: an invalid or
+   * oversized event rejects the whole call.
+   */
+  publishMany(inputs: readonly MeshPublishInput[]): Promise<MeshEvent[]> {
+    let events: PreparedEvent[];
+    try {
+      if (inputs.length > MAX_PUBLISH_MANY_EVENTS) {
+        throw new Error(`Mesh publishMany accepts at most ${MAX_PUBLISH_MANY_EVENTS} events`);
+      }
+      events = inputs.map((input) => this.#prepareEvent(input));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    if (events.length === 0) return Promise.resolve([]);
+    return new Promise<MeshEvent[]>((resolve, reject) => {
+      this.#publishQueue.push({ events, resolve, reject });
+      if (!this.#publishing) void this.#drainPublishes();
+    });
+  }
+
+  #prepareEvent(input: MeshPublishInput): PreparedEvent {
     this.#validateTopic(input.topic);
     if (input.to !== undefined && !input.to.trim()) throw new Error("Mesh recipient is empty");
     const eventData = input.data === undefined ? undefined : jsonClone(input.data);
-    return this.#withLock(() => {
-      this.#repairEventLog();
-      const sequence = Math.max(this.#readSequence(), this.#readLastEventSequence()) + 1;
-      const event: MeshEvent = {
-        id: randomUUID(),
-        sequence,
-        topic: input.topic,
-        kind: input.kind?.trim() || "message",
-        from: jsonClone(input.from),
-        ...(input.to ? { to: input.to } : {}),
-        ...(input.text !== undefined ? { text: input.text } : {}),
-        ...(eventData !== undefined ? { data: eventData } : {}),
-        createdAt: Date.now(),
-      };
-      const line = JSON.stringify(event);
-      if (Buffer.byteLength(line, "utf8") > this.maxEventBytes) {
-        throw new Error(`Mesh event exceeds ${this.maxEventBytes} bytes`);
+    return {
+      topic: input.topic,
+      kind: input.kind?.trim() || "message",
+      from: jsonClone(input.from),
+      ...(input.to ? { to: input.to } : {}),
+      ...(input.text !== undefined ? { text: input.text } : {}),
+      ...(eventData !== undefined ? { data: eventData } : {}),
+    };
+  }
+
+  // Runs synchronously up to its first await, so an uncontended publish still
+  // writes before publish() returns. Publishes queued meanwhile join the next
+  // batch.
+  async #drainPublishes(): Promise<void> {
+    this.#publishing = true;
+    try {
+      while (this.#publishQueue.length > 0) {
+        const batch: PendingPublish[] = [];
+        let count = 0;
+        while (this.#publishQueue.length > 0 && (batch.length === 0 || count < PUBLISH_BATCH_EVENTS)) {
+          const next = this.#publishQueue.shift()!;
+          batch.push(next);
+          count += next.events.length;
+        }
+        let results: (MeshEvent[] | Error)[];
+        try {
+          results = await this.#withLock(() => this.#appendBatch(batch));
+        } catch (error) {
+          for (const pending of batch) pending.reject(error);
+          continue;
+        }
+        batch.forEach((pending, index) => {
+          const result = results[index]!;
+          if (result instanceof Error) pending.reject(result);
+          else pending.resolve(result);
+        });
       }
-      fs.appendFileSync(this.#eventsPath, `${line}\n`, { encoding: "utf8", mode: 0o600 });
-      atomicWrite(this.#counterPath, sequence);
-      this.#compactEventLog();
-      return event;
-    });
+    } finally {
+      this.#publishing = false;
+    }
+  }
+
+  // Called with the mesh lock held. Opens the log once for repair, the last
+  // sequence, the append and the size check. A group whose event is too large
+  // is rejected alone and consumes no sequence numbers.
+  #appendBatch(batch: readonly PendingPublish[]): (MeshEvent[] | Error)[] {
+    const results: (MeshEvent[] | Error)[] = [];
+    const lines: string[] = [];
+    let size: number;
+    const descriptor = fs.openSync(this.#eventsPath, "a+", 0o600);
+    try {
+      size = this.#repairOpenEventLog(descriptor, fs.fstatSync(descriptor).size);
+      let sequence = Math.max(this.#readSequence(), this.#lastEventSequence(descriptor, size));
+      for (const pending of batch) {
+        const events: MeshEvent[] = [];
+        const groupLines: string[] = [];
+        let next = sequence;
+        let failure: Error | undefined;
+        for (const prepared of pending.events) {
+          const event: MeshEvent = {
+            id: randomUUID(),
+            sequence: ++next,
+            topic: prepared.topic,
+            kind: prepared.kind,
+            from: prepared.from,
+            ...(prepared.to !== undefined ? { to: prepared.to } : {}),
+            ...(prepared.text !== undefined ? { text: prepared.text } : {}),
+            ...(prepared.data !== undefined ? { data: prepared.data } : {}),
+            createdAt: Date.now(),
+          };
+          const line = JSON.stringify(event);
+          if (Buffer.byteLength(line, "utf8") > this.maxEventBytes) {
+            failure = new Error(`Mesh event exceeds ${this.maxEventBytes} bytes`);
+            break;
+          }
+          events.push(event);
+          groupLines.push(line);
+        }
+        if (failure) {
+          results.push(failure);
+          continue;
+        }
+        sequence = next;
+        lines.push(...groupLines);
+        results.push(events);
+      }
+      if (lines.length > 0) {
+        const payload = Buffer.from(`${lines.join("\n")}\n`, "utf8");
+        let written = 0;
+        while (written < payload.length) {
+          written += fs.writeSync(descriptor, payload, written, payload.length - written);
+        }
+        size += payload.length;
+        atomicWrite(this.#counterPath, sequence);
+      }
+    } finally {
+      fs.closeSync(descriptor);
+    }
+    if (lines.length > 0) this.#compactEventLog(size);
+    return results;
   }
 
   read(
@@ -832,7 +958,8 @@ export class MeshStore {
     };
   }
 
-  #compactEventLog(): void {
+  #compactEventLog(knownSize?: number): void {
+    if (knownSize !== undefined && knownSize <= this.#maxEventLogBytes) return;
     let descriptor: number | undefined;
     try {
       descriptor = fs.openSync(this.#eventsPath, "r");
@@ -867,54 +994,52 @@ export class MeshStore {
     }
   }
 
-  #repairEventLog(): void {
-    let descriptor: number | undefined;
-    try {
-      descriptor = fs.openSync(this.#eventsPath, "r+");
-      const size = fs.fstatSync(descriptor).size;
-      if (size === 0) return;
-      const lastByte = Buffer.allocUnsafe(1);
-      fs.readSync(descriptor, lastByte, 0, 1, size - 1);
-      if (lastByte[0] === 0x0a) return;
-      const readBytes = Math.min(size, this.maxEventBytes + 1);
-      const tail = Buffer.allocUnsafe(readBytes);
-      fs.readSync(descriptor, tail, 0, readBytes, size - readBytes);
-      const newline = tail.lastIndexOf(0x0a);
-      fs.ftruncateSync(descriptor, newline >= 0 ? size - readBytes + newline + 1 : 0);
-    } catch (error) {
-      if (errorCode(error) !== "ENOENT") throw error;
-    } finally {
-      if (descriptor !== undefined) fs.closeSync(descriptor);
-    }
+  // Truncates a partial last line left by an interrupted append. Returns the
+  // repaired size.
+  #repairOpenEventLog(descriptor: number, size: number): number {
+    if (size === 0) return 0;
+    const lastByte = Buffer.allocUnsafe(1);
+    fs.readSync(descriptor, lastByte, 0, 1, size - 1);
+    if (lastByte[0] === 0x0a) return size;
+    const readBytes = Math.min(size, this.maxEventBytes + 1);
+    const tail = Buffer.allocUnsafe(readBytes);
+    fs.readSync(descriptor, tail, 0, readBytes, size - readBytes);
+    const newline = tail.lastIndexOf(0x0a);
+    const repaired = newline >= 0 ? size - readBytes + newline + 1 : 0;
+    fs.ftruncateSync(descriptor, repaired);
+    return repaired;
   }
 
   #readLastEventSequence(): number {
     let descriptor: number | undefined;
     try {
       descriptor = fs.openSync(this.#eventsPath, "r");
-      const size = fs.fstatSync(descriptor).size;
-      if (size === 0) return 0;
-      const readBytes = Math.min(size, this.maxEventBytes + 1);
-      const tail = Buffer.allocUnsafe(readBytes);
-      fs.readSync(descriptor, tail, 0, readBytes, size - readBytes);
-      const lines = tail.toString("utf8").trim().split("\n");
-      for (let index = lines.length - 1; index >= 0; index--) {
-        const line = lines[index];
-        if (!line) continue;
-        try {
-          const parsed = JSON.parse(line) as { sequence?: unknown };
-          if (typeof parsed.sequence === "number" && Number.isSafeInteger(parsed.sequence)) {
-            return parsed.sequence;
-          }
-        } catch { /* skip malformed sequence line */ }
-      }
-      return 0;
+      return this.#lastEventSequence(descriptor, fs.fstatSync(descriptor).size);
     } catch (error) {
       if (errorCode(error) === "ENOENT") return 0;
       throw error;
     } finally {
       if (descriptor !== undefined) fs.closeSync(descriptor);
     }
+  }
+
+  #lastEventSequence(descriptor: number, size: number): number {
+    if (size === 0) return 0;
+    const readBytes = Math.min(size, this.maxEventBytes + 1);
+    const tail = Buffer.allocUnsafe(readBytes);
+    fs.readSync(descriptor, tail, 0, readBytes, size - readBytes);
+    const lines = tail.toString("utf8").trim().split("\n");
+    for (let index = lines.length - 1; index >= 0; index--) {
+      const line = lines[index];
+      if (!line) continue;
+      try {
+        const parsed = JSON.parse(line) as { sequence?: unknown };
+        if (typeof parsed.sequence === "number" && Number.isSafeInteger(parsed.sequence)) {
+          return parsed.sequence;
+        }
+      } catch { /* skip malformed sequence line */ }
+    }
+    return 0;
   }
 
   #readSequence(): number {
