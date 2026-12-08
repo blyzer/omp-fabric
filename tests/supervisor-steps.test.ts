@@ -178,14 +178,18 @@ const setup = (options: { callbackTarget?: string; store?: MeshStore } = {}) => 
 };
 
 describe("supervisor endpoint resolution", () => {
+  // Paths are built with path.join so the fixtures match on Windows too.
+  const home = path.join(path.sep, "home", "u");
+  const connectionFile = path.join(home, ".omp", "agent", "supervisor-connection.json");
+  const registryTokenFile = path.join(home, ".omp", "supervisor", "registry-token");
   const sources = (env: Record<string, string>, files: Record<string, string> = {}) => ({
     env,
-    home: "/home/u",
+    home,
     readFile: (filePath: string) => files[filePath],
   });
 
   it("uses the local hub and its registry token when nothing is configured", () => {
-    const resolved = resolveSupervisorEndpoint(sources({}, { "/home/u/.omp/supervisor/registry-token": "local-token\n" }));
+    const resolved = resolveSupervisorEndpoint(sources({}, { [registryTokenFile]: "local-token\n" }));
     expect(resolved).toEqual({
       mcpUrl: "http://127.0.0.1:18200/mcp",
       headers: { Authorization: "Bearer local-token" },
@@ -196,8 +200,8 @@ describe("supervisor endpoint resolution", () => {
     const resolved = resolveSupervisorEndpoint(sources(
       { SUPERVISOR_URL: "https://hub.example/", SUPERVISOR_CALLER_TOKEN: "caller" },
       {
-        "/home/u/.omp/agent/supervisor-connection.json": JSON.stringify({ url: "https://other.example", token: "file-token" }),
-        "/home/u/.omp/supervisor/registry-token": "local-token",
+        [connectionFile]: JSON.stringify({ url: "https://other.example", token: "file-token" }),
+        [registryTokenFile]: "local-token",
       },
     ));
     expect(resolved).toEqual({
@@ -410,7 +414,8 @@ describe("supervisor callback receiver", () => {
     const keyPath = path.join(dir, "nested", "supervisor-callback.key");
     const key = loadOrCreateCallbackKey(keyPath);
     expect(key).toMatch(/^[0-9a-f]{64}$/);
-    expect(fs.statSync(keyPath).mode & 0o777).toBe(0o600);
+    // Windows has no POSIX permission bits to check.
+    if (process.platform !== "win32") expect(fs.statSync(keyPath).mode & 0o777).toBe(0o600);
     expect(loadOrCreateCallbackKey(keyPath)).toBe(key);
   });
 
