@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.30.0
 
 This release adds durable steps that run on an [omp-supervisor](https://github.com/Xytronix/omp-supervisor) hub, on local or SSH machines, and settle from the hub's completion callbacks without polling. The design and its trade-offs are in [Durable steps](docs/durable-steps-proposal.md), and the setup is in [Supervisor steps](docs/supervisor.md). It needs a hub that accepts `idempotency_key` and non-Grok callback webhooks (blyzer/omp-supervisor#1). It also merges upstream through 1.29.0, which includes the fix that lets the durable resident host start on OMP 19.2 and later.
 
