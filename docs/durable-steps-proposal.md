@@ -1,6 +1,6 @@
 # Durable steps: who owns durable work?
 
-Status: **decided — Design B** (2026-12-08). Draft, uncommitted. Compares two
+Status: **decided: Design B** (2026-12-08). Compares two
 ways to give Fabric durable steps: work that outlives the OMP session that
 started it, can run on another machine over SSH, and can run on a schedule.
 
@@ -12,9 +12,10 @@ targets and schedules are needed, and Supervisor already runs both and survives
 restarts. Design A would first need a networked mesh.
 
 Design B's two main weaknesses were an unsafe launch-retry and callbacks that
-only reached `grok-*` peers. Both are addressed by Supervisor changes drafted on
-branch `feat/idempotency-and-completion-callbacks` in omp-supervisor
-(uncommitted; see [Supervisor changes](#supervisor-changes-for-design-b)).
+only reached `grok-*` peers. Both are addressed by Supervisor changes on branch
+`feat/idempotency-and-completion-callbacks` (blyzer/omp-supervisor#1; see
+[Supervisor changes](#supervisor-changes-for-design-b)). The Fabric side is the
+`supervisor` provider, documented in [Supervisor steps](supervisor.md).
 
 Sources read: `docs/residency-runtime.md`, `docs/state-layer.md`,
 `docs/agents.md`, `src/residency/*`, `src/mesh/store.ts`, `src/schema/controller.ts`
@@ -188,8 +189,8 @@ Durable steps must reach SSH machines and schedules, so **B was chosen**.
 
 ## Supervisor changes for Design B
 
-Drafted on omp-supervisor branch `feat/idempotency-and-completion-callbacks`
-(uncommitted, `go test -race` green):
+On omp-supervisor branch `feat/idempotency-and-completion-callbacks`
+(blyzer/omp-supervisor#1, `go test -race` green):
 
 - **`idempotency_key` on `run` and `schedule`.**
   - The key is reserved and fsynced under
