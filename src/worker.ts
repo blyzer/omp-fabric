@@ -11,6 +11,7 @@ import type {
   AgentRunRecord,
   AgentRunStatus,
 } from "./agents/types.js";
+import { ompToolArguments } from "./core/omp-tool-flags.js";
 
 const NODE_SCRIPT_EXTENSIONS = new Set([".js", ".cjs", ".mjs", ".ts", ".cts", ".mts"]);
 
@@ -314,7 +315,7 @@ const main = async (): Promise<void> => {
   else ompArguments.push("--no-session");
   if (!options.extensions) ompArguments.push("--no-extensions");
   if (options.fabricExtensionPath) ompArguments.push("-e", options.fabricExtensionPath);
-  ompArguments.push(...optionHelpers.ompToolArguments(options.tools, options.fabricExtensionPath));
+  ompArguments.push(...ompToolArguments(options.tools, Boolean(options.fabricExtensionPath)));
   if (options.model) ompArguments.push("--model", options.model);
   if (thinking) ompArguments.push("--thinking", thinking);
   if (options.systemPrompt) ompArguments.push("--append-system-prompt", options.systemPrompt);

@@ -53,6 +53,32 @@ Extension-enabled OMP children inherit the parent’s full-code mode, including 
 
 OMP children are launched with host tool names. Fabric passes `find` as `glob` and leaves out `ls`, which the host has no built-in for, so a child started with `tools: ["find"]` runs with `--tools glob`. The nested allowlist reads `glob` as `find`, so `omp.find` stays available to that child.
 
+### Agent roles
+
+`agents.run()` and `agents.spawn()` accept `role: <name>`. For the OMP runner, use the name from an existing OMP agent definition. Fabric uses OMP's discovery for project `.omp/agents/`, the active OMP agent directory's `agents/`, and other OMP agent sources. You do not need to copy definitions into `fabric.json`. Fabric uses the Markdown body as instructions and applies the definition's model list, thinking, and tools as defaults for both session and durable runs. Settings specific to the OMP `task` tool do not apply.
+
+```ts
+const review = await agents.spawn({
+  role: "reviewer",
+  task: "Review the pending change for correctness.",
+});
+```
+
+For example, save this as `.omp/agents/reviewer.md` or in the active OMP agent directory's `agents/` folder:
+
+```markdown
+---
+name: reviewer
+description: Review changes for correctness.
+model: "@smol"
+thinking: high
+tools: [read, grep, find]
+---
+Review only; do not edit.
+```
+
+An optional `agents.roles` entry in `fabric.json` overrides an OMP definition with the same name. For models, the order is explicit `model`, role model, Fabric runner default, then the current OMP model. Fabric tries a Markdown role's model list in order. An unresolved role model does not silently fall back to the session model. A `models.aliases` entry of the same name as a host model role such as `@smol` takes precedence.
+
 ### Durable participant residency
 
 `agents.spawn()` and `agents.create()` accept `residency: "session" | "durable"`. The default is `session`. It keeps the usual lifecycle: the current OMP host owns the participant and stops or suspends it when the host shuts down. The model chooses `durable` during execution. Users do not configure it as a setting.
@@ -190,7 +216,7 @@ return agents.run({
 
 Fabric forwards Veda model values unchanged to the selected backend. Use `agents.veda.model` to set a backend-specific default. An explicit `agents.run({ model })` value has priority. If you omit both values, Veda selects its own backend default. Personas do not depend on models. Add custom personas at `~/.config/veda/personas/<name>/AGENTS.md`. Set the global default with `agents.veda.persona`, or select a persona for one run with `agents.run({ persona })`. `agents.models({ runner: "veda" })` currently returns an empty advisory list. Fabric normalizes usage (`inputTokens`/`outputTokens`/`cachedTokens`), backend conversation ID, turns, and errors from the Veda `--json` envelope. The data appears in the standard Fabric result, dashboard, lifecycle events, and budget ledger.
 
-For each run, Fabric passes `--tools <allowlist>`. It passes `--no-tools` for an empty allowlist, or `--tools fabric_exec` when the child also loads the Fabric extension, because OMP refuses `--no-tools` next to an extension. This setting has priority over tool frontmatter in the persona. The built-in read-only personas specify `tools: none`. The `worker` persona specifies `tools: all` with `sandbox: workspace-write`. Fabric does not pass `--sandbox`, so persona frontmatter defines the sandbox, and `worker` agents can change files. The `navigator-plan` persona also requires a `<program>` design block, and `worker` requires a `<worker_report>`. A failure in either protocol appears as a run error, so `navigator-chat` is the default for free-form tasks.
+For each run, Fabric passes `--tools <allowlist>`. It passes `--no-tools` for an empty allowlist, or `--tools=` when the child also loads the Fabric extension, because OMP refuses `--no-tools` together with an extension. This setting has priority over tool frontmatter in the persona. The built-in read-only personas specify `tools: none`. The `worker` persona specifies `tools: all` with `sandbox: workspace-write`. Fabric does not pass `--sandbox`, so persona frontmatter defines the sandbox, and `worker` agents can change files. The `navigator-plan` persona also requires a `<program>` design block, and `worker` requires a `<worker_report>`. A failure in either protocol appears as a run error, so `navigator-chat` is the default for free-form tasks.
 
 Each run gets an isolated `fabric-<run-id>` Veda session through `-S` and `--no-sel`. Parallel children cannot share selection or conversation state. Veda stores these sessions under `.veda/sessions/` at the project root. Outside a Git repository, it uses `~/.config/veda`. This repository includes `.veda/` in `.gitignore`.
 
