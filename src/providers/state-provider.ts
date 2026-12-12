@@ -74,6 +74,10 @@ const verifySchema = {
       type: "boolean",
       description: "Also replay evidence from labels before the last representation transition.",
     },
+    independent: {
+      type: "boolean",
+      description: "Require a different host session from the current transition creator. Omit labels.",
+    },
     git: { type: "boolean", description: "Bind to a clean Git commit and recheck freshness on reads" },
     timeoutMs: { type: "number", minimum: 1, description: "Per-command timeout (default 30s)" },
   },
@@ -330,6 +334,7 @@ export class StateProvider implements FabricProvider {
           name: "verify",
         });
         const result = await this.#store.verify({
+          independent: args.independent === true,
           git: args.git === true,
           ...(labels ? { labels } : {}),
           includeArchived,

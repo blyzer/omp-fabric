@@ -16,7 +16,7 @@ const INTERNAL_CONTROL_PREFIX = "fabric.control.";
 const INTERNAL_HOST_EVENT_TOPIC = "fabric.actor.host-event";
 
 const assertPublicStateKey = (key: string): void => {
-  if (INTERNAL_STATE_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+  if (key === "state/current" || INTERNAL_STATE_PREFIXES.some((prefix) => key.startsWith(prefix))) {
     throw new Error(`Fabric mesh key is reserved for host coordination: ${key}`);
   }
 };
@@ -212,6 +212,7 @@ export class MeshProvider implements FabricProvider {
         const topic = String(args.topic);
         if (
           topic.startsWith(INTERNAL_CONTROL_PREFIX) ||
+          topic === "fabric.state" ||
           topic === INTERNAL_HOST_EVENT_TOPIC ||
           topic === FABRIC_PARTICIPANT_LIFECYCLE_TOPIC
         ) {

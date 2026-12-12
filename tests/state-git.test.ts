@@ -6,7 +6,7 @@ import { afterEach, expect, it } from "vitest";
 import { MeshStore } from "../src/mesh/store.js";
 import { StateStore } from "../src/state/store.js";
 
-const identity = { id: "session:test", name: "main", kind: "main" as const };
+const identity = { id: "session:test", sessionId: "test", name: "main", kind: "main" as const };
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
@@ -60,4 +60,33 @@ it("keeps Git optional outside a repository", async () => {
   const { cwd, store, verify } = await fixture();
   expect((await verify()).certified).toBe(false);
   expect((await store.verify({ cwd, identity })).certified).toBe(true);
+});
+
+it("binds independent verification to host sessions and preserves a prior pass on refusal", async () => {
+  const { git, cwd, store, open } = await fixture();
+  git("init", "-q");
+  git("commit", "--allow-empty", "-qm", "first");
+  const reviewer = { ...identity, sessionId: "reviewer" };
+  const input = { cwd, git: true, independent: true, identity: reviewer };
+  const pass = await store.verify(input);
+  const independent = { transitionSessionId: "test", verifierSessionId: "reviewer" };
+  expect(pass.certificate?.independent).toEqual(independent);
+  expect(open().get(cwd).certification.current?.independent).toEqual(independent);
+  for (const caller of [{ ...identity, id: "different-agent" }, { ...identity, sessionId: "" }]) {
+    expect(await store.verify({ ...input, identity: caller })).toMatchObject({
+      results: [], certified: false, failures: [{ reason: "independent-session" }],
+    });
+  }
+  expect((await store.verify({ ...input, labels: ["check"] })).certified).toBe(false);
+  expect(store.get(cwd).certification.current?.certificateId).toBe(pass.certificate?.certificateId);
+  expect((await store.verify({ cwd, identity })).certificate?.independent).toBeUndefined();
+});
+
+it("refuses independent verification without a known transition author", async () => {
+  const { cwd, store } = await fixture();
+  await store.transition(
+    { from: "ready", label: "next", to: "done", summary: "unknown", evidence: ["exit 0"] },
+    { id: "unknown", name: "unknown", kind: "agent" },
+  );
+  expect((await store.verify({ cwd, identity, independent: true })).certified).toBe(false);
 });

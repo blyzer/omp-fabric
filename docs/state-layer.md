@@ -143,11 +143,21 @@ By default the fold finds the last representation transition and drops earlier t
 
 ### `state.verify`: risk `execute`
 
-`{ labels?, includeArchived?, timeoutMs?, git? }` selects the current head when you omit `labels`. With labels supplied, it selects the active transitions that match. Archived transitions stay out unless you set `includeArchived: true`.
+`{ labels?, includeArchived?, timeoutMs?, git?, independent? }` selects the current head when you omit `labels`. With labels supplied, it selects the active transitions that match. Archived transitions stay out unless you set `includeArchived: true`.
 
 Use `await state.verify({ git: true })` to bind a certificate to the checked-out commit. This requires a clean Git checkout before and after evidence runs. An unavailable Git executable, an unborn branch, a dirty checkout (including ordinary untracked files), or a changed commit fails verification with `git-state`. Keep generated files and mesh storage outside the checkout or ignored.
 
 Read `(await state.get()).certification.current` and check its `gitHead` before relying on Git evidence. History retains old certificates with `current: false` while the checkout differs. Returning to the same clean commit can make a certificate current again. This checks snapshots only. Ignored files, transient changes, and the identity of the reviewer are outside its scope. Each Git-bound read may synchronously wait for Git status. Ordinary verification remains independent of Git and can replace a bound certificate, so request `git: true` on each run that requires the binding.
+
+### Verification by a second session
+
+Call `await state.verify({ independent: true, git: true })` from a second OMP session sharing the same mesh. Omit `git` for a workflow without a checkout. Fabric compares the host session that recorded the current transition with the host session running verification. The caller cannot supply either ID as a tool argument. A different agent name within the same session is insufficient.
+
+An ineligible request returns an `independent-session` failure before running evidence or changing the previous certificate. This happens when the sessions match, either ID is missing (including older transitions), or the request supplies labels. Only the current transition has a durable creator binding. A successful certificate records `independent.transitionSessionId` and `independent.verifierSessionId`. Require that field on the current certificate when evaluating independence. Ordinary verification can replace it with an unmarked certificate.
+
+The check establishes separation between two sessions. A single person can control both. It cannot establish who wrote every file, whether a reviewer examined the diff, or whether evidence commands are safe to run. Use trusted evidence and trusted mesh storage. The mesh provider reserves writes to `state/current` and publication to `fabric.state` for the state layer. Direct filesystem access remains outside this boundary.
+
+### Evidence execution
 
 Commands run sequentially with a per-command timeout of 30 seconds by default. The layer streams combined stdout and stderr. It does not accumulate output without limit. Each report keeps at most a 32 KiB UTF-8 prefix per command, plus `outputBytes`, `outputOmittedBytes`, and a digest of the complete byte stream. Results also apply byte bounds to claims, commands, and errors, and each carries digest and omission metadata. Verification events use smaller bounded prefixes, bounded result and reason arrays, and target chunks, so each payload stays comfortably below the default 256 KiB mesh limit. Each result includes `{ claim, command, status, exitCode, output, outputBytes, outputOmittedBytes, outputDigest, error? }`. The `status` field is one of:
 
