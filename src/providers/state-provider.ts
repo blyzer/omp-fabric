@@ -74,6 +74,7 @@ const verifySchema = {
       type: "boolean",
       description: "Also replay evidence from labels before the last representation transition.",
     },
+    git: { type: "boolean", description: "Bind to a clean Git commit and recheck freshness on reads" },
     timeoutMs: { type: "number", minimum: 1, description: "Per-command timeout (default 30s)" },
   },
   additionalProperties: false,
@@ -292,8 +293,8 @@ export class StateProvider implements FabricProvider {
         return { event, head };
       }
       case "get": {
-        const { head, goal, complexity, certification } = this.#store.get();
-        const { labels } = this.#store.history({ limit: 20 });
+        const { head, goal, complexity, certification } = this.#store.get(context.cwd);
+        const { labels } = this.#store.history({ limit: 20, cwd: context.cwd });
         return { head, goal, complexity, certification, recentLabels: labels };
       }
       case "history": {
@@ -301,6 +302,7 @@ export class StateProvider implements FabricProvider {
         const limit = typeof args.limit === "number" ? args.limit : undefined;
         const includeArchived = args.includeArchived === true;
         return this.#store.history({
+          cwd: context.cwd,
           ...(label !== undefined ? { label } : {}),
           ...(limit !== undefined ? { limit } : {}),
           includeArchived,
@@ -328,6 +330,7 @@ export class StateProvider implements FabricProvider {
           name: "verify",
         });
         const result = await this.#store.verify({
+          git: args.git === true,
           ...(labels ? { labels } : {}),
           includeArchived,
           cwd: context.cwd,

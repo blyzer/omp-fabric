@@ -143,7 +143,11 @@ By default the fold finds the last representation transition and drops earlier t
 
 ### `state.verify`: risk `execute`
 
-`{ labels?, includeArchived?, timeoutMs? }` selects the current head when you omit `labels`. With labels supplied, it selects the active transitions that match. Archived transitions stay out unless you set `includeArchived: true`.
+`{ labels?, includeArchived?, timeoutMs?, git? }` selects the current head when you omit `labels`. With labels supplied, it selects the active transitions that match. Archived transitions stay out unless you set `includeArchived: true`.
+
+Use `await state.verify({ git: true })` to bind a certificate to the checked-out commit. This requires a clean Git checkout before and after evidence runs. An unavailable Git executable, an unborn branch, a dirty checkout (including ordinary untracked files), or a changed commit fails verification with `git-state`. Keep generated files and mesh storage outside the checkout or ignored.
+
+Read `(await state.get()).certification.current` and check its `gitHead` before relying on Git evidence. History retains old certificates with `current: false` while the checkout differs. Returning to the same clean commit can make a certificate current again. This checks snapshots only. Ignored files, transient changes, and the identity of the reviewer are outside its scope. Each Git-bound read may synchronously wait for Git status. Ordinary verification remains independent of Git and can replace a bound certificate, so request `git: true` on each run that requires the binding.
 
 Commands run sequentially with a per-command timeout of 30 seconds by default. The layer streams combined stdout and stderr. It does not accumulate output without limit. Each report keeps at most a 32 KiB UTF-8 prefix per command, plus `outputBytes`, `outputOmittedBytes`, and a digest of the complete byte stream. Results also apply byte bounds to claims, commands, and errors, and each carries digest and omission metadata. Verification events use smaller bounded prefixes, bounded result and reason arrays, and target chunks, so each payload stays comfortably below the default 256 KiB mesh limit. Each result includes `{ claim, command, status, exitCode, output, outputBytes, outputOmittedBytes, outputDigest, error? }`. The `status` field is one of:
 
@@ -151,7 +155,7 @@ Commands run sequentially with a per-command timeout of 30 seconds by default. T
 - `violated` on a non-zero exit;
 - `error` on spawn failure, timeout, or cancellation.
 
-The report adds `{ certified, violated, certificationStatus, evidenceDigest, resultDigest, failures, certificate? }`. The `certified` flag is true if and only if at least one evidence command ran and every result was confirmed. Any other outcome blocks certification and publishes `state.violated`. A successful run publishes `state.certified` and returns its certificate. When the selected targets include the unchanged current head, the layer then CAS-persists that certificate in `state/current` with a binding to the resulting head version. After a failed run that targets the unchanged current head, it CAS-revokes any stored certificate once violation publication succeeds.
+The report adds `{ certified, violated, certificationStatus, evidenceDigest, resultDigest, failures, certificate? }`. Certification requires at least one evidence command, all results confirmed, and any requested Git checks to pass. Any other outcome blocks certification and publishes `state.violated`. A successful run publishes `state.certified` and returns its certificate. When the selected targets include the unchanged current head, the layer then CAS-persists that certificate in `state/current` with a binding to the resulting head version. After a failed run that targets the unchanged current head, it CAS-revokes any stored certificate once violation publication succeeds.
 
 An explicitly empty `labels` array selects nothing and fails closed. A request for an archived, proposed, rejected, or otherwise uncommitted label also fails closed as a missing active target when no committed match is visible.
 
