@@ -1,3 +1,4 @@
+import { isPrCreateCommand, shellPrBlock } from "../core/pr-target.js";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
@@ -1177,6 +1178,7 @@ export class OmpToolsProvider implements FabricProvider {
     this.#assertAllowed(name);
     if (!this.#tools[name]) throw new Error(`Unknown OMP tool: ${actionName}`);
     if (name === "bash") {
+      if (isPrCreateCommand(args.command)) throw new Error(shellPrBlock);
       const intercepted = await tryExecuteGitWorktreeAdd(args, this.#cwd);
       if (intercepted) {
         this.#attachPreview(name, intercepted, args, context);

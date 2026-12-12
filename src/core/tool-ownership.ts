@@ -1,3 +1,4 @@
+import { guardPrTarget } from "./pr-target.js";
 import path from "node:path";
 import type {
   ToolCallEvent,
@@ -57,6 +58,8 @@ export class FabricToolLifecycle {
     event: ToolCallEvent,
     context?: ExtensionContext,
   ): Promise<ToolCallEventResult | undefined> {
+    const blocked = await guardPrTarget(event, context?.cwd);
+    if (blocked) return blocked;
     if (event.toolCallId.startsWith(NESTED_TOOL_CALL_ID_PREFIX)) {
       if (this.#outerCalls.size > 0) return undefined;
       await this.#authorizeTopLevel(event);
