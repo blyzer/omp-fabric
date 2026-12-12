@@ -42,6 +42,9 @@ fn main() {
 		.file(manifest.join("src/value.c"));
 	builder.compile("quickjs");
 
+	// The host supplies linear memory and sets its maximum to this execution's
+	// limit. A defined memory cannot be capped per call.
+	println!("cargo:rustc-link-arg=--import-memory");
 	println!("cargo:rustc-link-search=native={}", wasi_lib.display());
 	println!("cargo:rustc-link-lib=static=c");
 }

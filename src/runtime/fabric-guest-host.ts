@@ -4,6 +4,78 @@ import { fileURLToPath } from "node:url";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const WASM_PAGE_BYTES = 65_536;
+const WASM32_MAX_PAGES = 65_536;
+
+/** Page cap for one execution. The engine image is a floor so a 1-byte limit can still boot. */
+export const guestMemoryPages = (
+  memoryLimitBytes: number,
+  initialPages: number,
+): { initial: number; maximum: number } => {
+  const requested = Math.min(
+    WASM32_MAX_PAGES,
+    Math.max(1, Math.ceil(memoryLimitBytes / WASM_PAGE_BYTES)),
+  );
+  const maximum = Math.min(WASM32_MAX_PAGES, Math.max(initialPages, requested));
+  return { initial: initialPages, maximum };
+};
+
+const memoryImportInitialPages = (bytes: Uint8Array): number => {
+  let pos = 8;
+  const leb = (): number => {
+    let value = 0;
+    let shift = 0;
+    for (;;) {
+      const byte = bytes[pos];
+      if (byte === undefined) throw new Error("Fabric guest wasm memory import is truncated");
+      pos += 1;
+      value |= (byte & 0x7f) << shift;
+      if ((byte & 0x80) === 0) return value;
+      shift += 7;
+    }
+  };
+  const skipName = (): void => {
+    const length = leb();
+    pos += length;
+  };
+  while (pos < bytes.length) {
+    const id = bytes[pos];
+    pos += 1;
+    const size = leb();
+    const end = pos + size;
+    if (id === 2) {
+      const count = leb();
+      for (let index = 0; index < count; index += 1) {
+        skipName();
+        skipName();
+        const kind = bytes[pos];
+        pos += 1;
+        if (kind === 2) {
+          const flags = bytes[pos] ?? 0;
+          pos += 1;
+          const initial = leb();
+          if ((flags & 1) !== 0) leb();
+          return initial;
+        }
+        if (kind === 0) {
+          leb();
+        } else if (kind === 1) {
+          const flags = bytes[pos] ?? 0;
+          pos += 1;
+          leb();
+          if ((flags & 1) !== 0) leb();
+          pos += 1;
+        } else if (kind === 3) {
+          pos += 2;
+        } else {
+          throw new Error("Fabric guest wasm has an unexpected import");
+        }
+      }
+    }
+    pos = end;
+  }
+  throw new Error("Fabric guest wasm does not import linear memory");
+};
 
 export const GUEST_STATE_PENDING = 0;
 export const GUEST_STATE_ERR = 2;
@@ -68,8 +140,6 @@ export interface FabricGuestModule {
   readResult(id: number): { kind: number; text: string };
 }
 
-const bridges = new Map<number, FabricGuestBridge>();
-
 const readBytes = (memory: WebAssembly.Memory, ptr: number, len: number): string => {
   if (ptr === 0 || len <= 0) return "";
   return decoder.decode(new Uint8Array(memory.buffer, ptr, len));
@@ -101,14 +171,28 @@ const withPair = <T>(
     withBytes(wasm, second, (bPtr, bLen) => use(aPtr, aLen, bPtr, bLen)),
   );
 
-let modulePromise: Promise<FabricGuestModule> | undefined;
+let compiledGuest: Promise<{ module: WebAssembly.Module; initialPages: number }> | undefined;
 
-const instantiate = async (): Promise<FabricGuestModule> => {
-  const wasmPath = join(dirname(fileURLToPath(import.meta.url)), "fabric-guest.wasm");
-  const bytes = await readFile(wasmPath);
-  const holder: { wasm?: FabricGuestExports } = {};
+const compiledModule = async (): Promise<{ module: WebAssembly.Module; initialPages: number }> => {
+  compiledGuest ??= (async () => {
+    const wasmPath = join(dirname(fileURLToPath(import.meta.url)), "fabric-guest.wasm");
+    const bytes = new Uint8Array(await readFile(wasmPath));
+    return {
+      module: await WebAssembly.compile(bytes),
+      initialPages: memoryImportInitialPages(bytes),
+    };
+  })();
+  return compiledGuest;
+};
+
+const instantiate = async (memoryLimitBytes: number): Promise<FabricGuestModule> => {
+  const { module, initialPages } = await compiledModule();
+  const pages = guestMemoryPages(memoryLimitBytes, initialPages);
+  const memory = new WebAssembly.Memory(pages);
+  const bridges = new Map<number, FabricGuestBridge>();
   const imports = {
     env: {
+      memory,
       fg_should_interrupt(session: number): number {
         return bridges.get(session)?.shouldInterrupt(session) === true ? 1 : 0;
       },
@@ -121,8 +205,7 @@ const instantiate = async (): Promise<FabricGuestModule> => {
         argsLen: number,
       ): void {
         const bridge = bridges.get(session);
-        const memory = holder.wasm?.memory;
-        if (!bridge || !memory) return;
+        if (!bridge) return;
         const ref = readBytes(memory, refPtr, refLen);
         const argsJson = readBytes(memory, argsPtr, argsLen);
         try {
@@ -141,8 +224,7 @@ const instantiate = async (): Promise<FabricGuestModule> => {
         outCap: number,
       ): number {
         const bridge = bridges.get(session);
-        const memory = holder.wasm?.memory;
-        if (!bridge || !memory) return 0;
+        if (!bridge) return 0;
         const result = encoder.encode(bridge.hostSync(
           session,
           readBytes(memory, opPtr, opLen),
@@ -154,8 +236,7 @@ const instantiate = async (): Promise<FabricGuestModule> => {
       },
       fg_host_print(session: number, ptr: number, len: number): void {
         const bridge = bridges.get(session);
-        const memory = holder.wasm?.memory;
-        if (!bridge || !memory) return;
+        if (!bridge) return;
         bridge.hostPrint(session, readBytes(memory, ptr, len));
       },
       fg_host_now_us(): number {
@@ -163,9 +244,8 @@ const instantiate = async (): Promise<FabricGuestModule> => {
       },
     },
   };
-  const instantiated = await WebAssembly.instantiate(bytes, imports);
-  const wasm = instantiated.instance.exports as unknown as FabricGuestExports;
-  holder.wasm = wasm;
+  const instance = await WebAssembly.instantiate(module, imports);
+  const wasm = Object.assign({ memory }, instance.exports) as unknown as FabricGuestExports;
   return {
     sessionNew: (memoryLimit) => wasm.fg_session_new(memoryLimit),
     sessionFree: (id) => wasm.fg_session_free(id),
@@ -200,7 +280,6 @@ const instantiate = async (): Promise<FabricGuestModule> => {
   };
 };
 
-export const loadFabricGuest = (): Promise<FabricGuestModule> => {
-  modulePromise ??= instantiate();
-  return modulePromise;
-};
+/** A fresh instance so a finished execution releases its linear memory. */
+export const openFabricGuest = (memoryLimitBytes: number): Promise<FabricGuestModule> =>
+  instantiate(memoryLimitBytes);

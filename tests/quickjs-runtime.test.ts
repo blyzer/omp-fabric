@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { guestMemoryPages } from "../src/runtime/fabric-guest-host.js";
 import { QuickJsRuntime } from "../src/runtime/quickjs-runtime.js";
 import { classifyOmpBashError } from "../src/core/omp-bash-error.js";
 import { transpileFabricCodeWithSourceMap } from "../src/runtime/type-checker.js";
@@ -18,6 +19,22 @@ describe("QuickJsRuntime", () => {
 
     expect(result.terminationReason).toBe("runtime_error");
     expect(result.error).toContain("WASM32 maximum");
+  });
+
+  it("caps WASM linear memory at the configured limit, rounded up to pages", () => {
+    expect(guestMemoryPages(1, 18)).toEqual({ initial: 18, maximum: 18 });
+    expect(guestMemoryPages(8 * 1024 * 1024, 18)).toEqual({ initial: 18, maximum: 128 });
+    expect(guestMemoryPages(0xffff_ffff, 18).maximum).toBeLessThanOrEqual(65_536);
+  });
+
+  it("stops a guest that allocates past its WASM memory cap", async () => {
+    const result = await new QuickJsRuntime().execute(
+      "const chunks = []; for (let i = 0; i < 64; i++) chunks.push(new Uint8Array(1024 * 1024)); return chunks.length;",
+      async () => undefined,
+      { ...options, memoryLimitBytes: 8 * 1024 * 1024 },
+    );
+    expect(result.terminationReason).toBe("runtime_error");
+    expect(result.error?.toLowerCase()).toContain("out of memory");
   });
 
   it("runs parallel host calls and returns structured data", async () => {

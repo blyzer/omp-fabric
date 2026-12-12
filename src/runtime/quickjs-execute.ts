@@ -9,7 +9,7 @@ import {
   GUEST_SETTLE_UNDEFINED,
   GUEST_STATE_ERR,
   GUEST_STATE_PENDING,
-  loadFabricGuest,
+  openFabricGuest,
 } from "./fabric-guest-host.js";
 import { createGuestStackMap, remapGuestErrorText } from "./guest-stack-map.js";
 import { fabricSyncCall } from "./guest-host-sync.js";
@@ -53,7 +53,7 @@ export const executeQuickJs = async (
   options: FabricSandboxOptions,
   setupSource: string,
 ): Promise<FabricSandboxResult> => {
-  const guest = await loadFabricGuest();
+  const guest = await openFabricGuest(options.memoryLimitBytes);
   const session = guest.sessionNew(options.memoryLimitBytes);
   if (session === 0) {
     return {
