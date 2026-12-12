@@ -141,6 +141,30 @@ By default the fold finds the last representation transition and drops earlier t
 
 `{ files? }` counts the requested project-relative files and compares them with the ledger. Omit `files` to inspect every recorded file. The result carries supported-language counts, current and recorded deltas, unsupported entries, and `netDelta`.
 
+### `state.readiness` (network)
+
+After a second session verifies the current transition with both `git: true` and `independent: true`, check delivery readiness from the same clean checkout.
+
+```ts
+const report = await state.readiness({ repo: "owner/project", pr: 14 });
+return { ready: report.ready, blockers: report.blockers, ci: report.ci };
+```
+
+The action uses an authenticated GitHub CLI (`gh`) to query github.com once, with a 15-second timeout. It reads the local certificate after the query. It does not rerun evidence, start CI, approve a review, change the checkout, or merge the PR.
+
+A positive result requires an open PR, a current certificate with distinct transition and verifier sessions, an exact commit match, and a successful GitHub status rollup with at least one successful check or commit status. Skipped checks alone cannot satisfy this requirement. The result includes `prHead`, `verifiedHead`, and `certificateId`. Missing information is represented by null.
+
+| Blocker | What to check |
+| --- | --- |
+| `no-current-certificate` | Check the mesh, current transition, and checkout cleanliness. |
+| `no-git-binding`, `no-independent-verification` | Verify the transition from another session with both options enabled. |
+| `head-mismatch` | Check out and independently verify the current PR commit. |
+| `pr-not-open` | Confirm the PR number and state. |
+| `ci-failed`, `ci-pending`, `ci-missing` | Inspect checks in OMP or GitHub. |
+| `ci-unknown` | Check GitHub access, the PR identifier, and whether the head changed during the query. |
+
+Readiness is an advisory snapshot. GitHub branch protection, required reviews, draft status, merge conflicts and merge queue requirements remain separate. A passing rollup can precede checks that have yet to register. Session separation does not prove code authorship.
+
 ### `state.verify`: risk `execute`
 
 `{ labels?, includeArchived?, timeoutMs?, git?, independent? }` selects the current head when you omit `labels`. With labels supplied, it selects the active transitions that match. Archived transitions stay out unless you set `includeArchived: true`.

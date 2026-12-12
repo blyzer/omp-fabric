@@ -5,6 +5,7 @@ import type {
   FabricProviderListRequest,
 } from "../protocol.js";
 import type { MeshIdentity, MeshStore } from "../mesh/store.js";
+import { assessReadiness } from "../state/readiness.js";
 import { StateStore, type StateTransitionKind } from "../state/store.js";
 import { actionArgNormalizer } from "./arg-normalization.js";
 
@@ -130,9 +131,20 @@ const checkGoalSchema = {
 
 const emptySchema = { type: "object", properties: {}, additionalProperties: false };
 
+const readinessSchema = {
+  type: "object",
+  properties: {
+    repo: { type: "string", description: "GitHub owner/repository" },
+    pr: { type: "integer", minimum: 1 },
+  },
+  required: ["repo", "pr"],
+  additionalProperties: false,
+};
+
 const schemasByAction: Record<string, Record<string, unknown>> = {
   transition: transitionSchema,
   get: emptySchema,
+  readiness: readinessSchema,
   history: historySchema,
   complexity: complexitySchema,
   verify: verifySchema,
@@ -157,6 +169,13 @@ const descriptors: FabricActionDescriptor[] = [
       "Return the current state head, goal, compact complexity summary, recent labels, and current/recent certification state",
     inputSchema: emptySchema,
     risk: "read",
+    namespace: "state",
+  },
+  {
+    name: "readiness",
+    description: "Assess an open GitHub PR against current independent Git evidence and live CI. Advisory only.",
+    inputSchema: readinessSchema,
+    risk: "network",
     namespace: "state",
   },
   {
@@ -296,6 +315,8 @@ export class StateProvider implements FabricProvider {
         context.update(`State transitioned to "${to}" via "${label}"`);
         return { event, head };
       }
+      case "readiness":
+        return assessReadiness(this.#store, args, context.cwd, context.signal);
       case "get": {
         const { head, goal, complexity, certification } = this.#store.get(context.cwd);
         const { labels } = this.#store.history({ limit: 20, cwd: context.cwd });

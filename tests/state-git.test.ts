@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { MeshStore } from "../src/mesh/store.js";
 import { StateStore } from "../src/state/store.js";
+import { assessReadiness } from "../src/state/readiness.js";
 
 const identity = { id: "session:test", sessionId: "test", name: "main", kind: "main" as const };
 const roots: string[] = [];
@@ -89,4 +90,50 @@ it("refuses independent verification without a known transition author", async (
     { id: "unknown", name: "unknown", kind: "agent" },
   );
   expect((await store.verify({ cwd, identity, independent: true })).certified).toBe(false);
+});
+
+it("requires matching independent evidence and successful CI on the open PR head", async () => {
+  const { git, cwd, store } = await fixture();
+  git("init", "-q");
+  git("commit", "--allow-empty", "-qm", "first");
+  const oid = git("rev-parse", "HEAD");
+  const args = { repo: "example/project", pr: 1 };
+  const counts = [{ state: "SUCCESS", count: 1 }];
+  const rollup = {
+    state: "SUCCESS",
+    contexts: { checkRunCountsByState: counts, statusContextCountsByState: [] },
+  };
+  const commit = { oid, statusCheckRollup: rollup };
+  const pull = { state: "OPEN", headRefOid: oid, commits: { nodes: [{ commit }] } };
+  const assess = () => assessReadiness(store, args, cwd, undefined, async () => pull);
+  expect((await assess()).blockers).toContain("no-current-certificate");
+  await store.verify({ cwd, identity, git: true });
+  expect((await assess()).blockers).toEqual(["no-independent-verification"]);
+  const reviewer = { ...identity, sessionId: "other" };
+  await store.verify({ cwd, identity: reviewer, independent: true });
+  expect((await assess()).blockers).toEqual(["no-git-binding"]);
+  await store.verify({ cwd, identity: reviewer, independent: true, git: true });
+  expect(await assess()).toMatchObject({ ready: true, blockers: [], verifiedHead: oid });
+  for (const state of ["FAILURE", "PENDING", "ERROR", "UNKNOWN"]) {
+    rollup.state = state;
+    expect((await assess()).ready).toBe(false);
+  }
+  rollup.state = "SUCCESS";
+  counts[0]!.state = "SKIPPED";
+  expect((await assess()).ci).toBe("missing");
+  counts[0]!.state = "SUCCESS";
+  pull.state = "CLOSED";
+  expect((await assess()).blockers).toContain("pr-not-open");
+  pull.state = "OPEN";
+  pull.headRefOid = "a".repeat(40);
+  expect((await assess()).ci).toBe("unknown");
+  commit.oid = pull.headRefOid;
+  expect((await assess()).blockers).toEqual(["head-mismatch"]);
+  const unavailable = await assessReadiness(store, args, cwd, undefined, async () => {
+    throw new Error("unavailable");
+  });
+  expect(unavailable).toMatchObject({ ready: false, ci: "unknown" });
+  pull.headRefOid = commit.oid = oid;
+  fs.writeFileSync(path.join(cwd, "dirty"), "edit");
+  expect((await assess()).blockers).toContain("no-current-certificate");
 });

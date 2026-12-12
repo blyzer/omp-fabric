@@ -1275,6 +1275,7 @@ describe("StateProvider", () => {
     expect(listed.map((descriptor) => descriptor.name)).toEqual([
       "transition",
       "get",
+      "readiness",
       "history",
       "complexity",
       "verify",

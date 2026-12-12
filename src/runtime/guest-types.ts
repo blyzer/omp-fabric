@@ -1055,6 +1055,16 @@ interface FabricStateVerificationResult {
   resultDigest: string;
 }
 interface FabricStateApi {
+  readiness(args: { repo: string; pr: number }): Promise<{
+    ready: boolean;
+    blockers: string[];
+    ci: "passed" | "failed" | "pending" | "missing" | "unknown";
+    repo: string;
+    pr: number;
+    prHead: string | null;
+    verifiedHead: string | null;
+    certificateId: string | null;
+  }>;
   transition(args: FabricStateTransitionArgs): Promise<{ event: FabricMeshEvent; head: unknown }>;
   get(): Promise<{
     head: unknown | null;
