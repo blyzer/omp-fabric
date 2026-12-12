@@ -51,6 +51,7 @@ interface FabricExecutorConfig {
   maxOutputChars: number;
   maxNestedResultChars: number;
   resultFormat: FabricResultFormat;
+  interceptWorktreeAdd: boolean;
   autoBackground: boolean;
 }
 
@@ -475,6 +476,7 @@ export const DEFAULT_FABRIC_CONFIG: FabricConfig = {
     maxOutputChars: 50_000,
     maxNestedResultChars: 2_000_000,
     resultFormat: "auto",
+    interceptWorktreeAdd: true,
     autoBackground: false,
   },
   approvals: {
@@ -1038,6 +1040,7 @@ export const normalizeFabricConfig = (input: Record<string, unknown>): FabricCon
         executor.resultFormat,
         DEFAULT_FABRIC_CONFIG.executor.resultFormat,
       ),
+      interceptWorktreeAdd: booleanValue(executor.interceptWorktreeAdd, DEFAULT_FABRIC_CONFIG.executor.interceptWorktreeAdd),
       autoBackground: booleanValue(executor.autoBackground, DEFAULT_FABRIC_CONFIG.executor.autoBackground),
     },
     approvals: {

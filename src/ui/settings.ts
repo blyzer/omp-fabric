@@ -1390,6 +1390,10 @@ export const buildFabricSettingsItems = (
               "Default formatting for fabric_exec return values. Auto renders structured values as syntax-highlighted YAML; each call can override this.",
             values: RESULT_FORMATS,
           }),
+          setting("executor.interceptWorktreeAdd", "Intercept git worktree add", config.executor.interceptWorktreeAdd ? "true" : "false", {
+            description: "Use Fabric for supported omp.bash worktree additions. Disable to use the active Bash override or OMP Bash. Agent worktrees are unaffected.",
+            values: BOOLEANS,
+          }),
           setting("executor.autoBackground", "Auto-background", config.executor.autoBackground ? "true" : "false", {
             description:
               "Let OMP hand a long omp.bash call to a background job when input arrives mid-flight. The program then receives a job notice where the command output would have been, so prefer async: true and omp.wait() over enabling this. Takes effect in the next session.",

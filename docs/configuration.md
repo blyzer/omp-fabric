@@ -61,6 +61,7 @@ where absent values do not participate. Orchestration programs (`agents.run` / `
     "memoryLimitBytes": 268435456,
     "maxOutputChars": 100000,
     "maxNestedResultChars": 2000000,
+    "interceptWorktreeAdd": true,
     "resultFormat": "auto"
   },
   "approvals": {
@@ -184,6 +185,14 @@ where absent values do not participate. Orchestration programs (`agents.run` / `
   }
 }
 ```
+
+## Bash worktree creation
+
+Set `executor.interceptWorktreeAdd` to `false` to send supported `git worktree add` commands through normal `omp.bash` dispatch. An active Bash override takes precedence, otherwise OMP's Bash tool handles the command. The selected implementation owns execution and errors. Fabric never retries a failed command with another implementation. The setting is read on each invocation after configuration reload.
+
+The default (`true`) preserves Fabric's clone-first shortcut for simple commands. That shortcut runs before the Bash override and host tool hooks. Set it to `false` if your extension must see these commands. Clone behavior differs by host version and filesystem. Fabric's clone path may carry ignored files, including secrets. OMP 19.2.1's native rewrite excludes untracked `.env` files. Neither path guarantees secret isolation.
+
+This setting leaves `agents.run({ worktree: true, ... })` and `agents.cleanup()` unchanged. See [provider selection](providers.md#choosing-an-implementation).
 
 ## Components
 
