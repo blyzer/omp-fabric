@@ -1029,8 +1029,9 @@ export class OmpToolsProvider implements FabricProvider {
     hostActiveTools?: FabricHostToolAuthority,
     identity?: OmpSessionIdentity,
     autoBackground: () => boolean = () => false,
+    interceptWorktreeAdd: () => boolean = () => true,
   ): Promise<OmpToolsProvider> {
-    return new OmpToolsProvider(cwd, catalog, capturedTools, hostActiveTools, identity, autoBackground);
+    return new OmpToolsProvider(cwd, catalog, capturedTools, hostActiveTools, identity, autoBackground, interceptWorktreeAdd);
   }
   readonly name = "omp";
   readonly description = "OMP's built-in coding tools";
@@ -1041,6 +1042,7 @@ export class OmpToolsProvider implements FabricProvider {
   readonly #capturedTools: CapturedToolsProvider | undefined;
   readonly #cwd: string;
   readonly #identity: OmpSessionIdentity | undefined;
+  readonly #interceptWorktreeAdd: () => boolean;
   readonly #autoBackground: () => boolean;
   readonly #artifacts = new ShellArtifacts();
   #bashDefinitions: BashCwdDefinitions;
@@ -1052,10 +1054,12 @@ export class OmpToolsProvider implements FabricProvider {
     hostActiveTools?: FabricHostToolAuthority,
     identity?: OmpSessionIdentity,
     autoBackground: () => boolean = () => false,
+    interceptWorktreeAdd: () => boolean = () => true,
   ) {
     this.#hostActiveTools = hostActiveTools;
     this.#cwd = cwd;
     this.#identity = identity;
+    this.#interceptWorktreeAdd = interceptWorktreeAdd;
     this.#autoBackground = () => autoBackground();
     this.#bashDefinitions = new BashCwdDefinitions((nextCwd) =>
       createNativeBashToolDefinition(nextCwd, this.#artifacts, this.#identity, this.#autoBackground),
@@ -1176,7 +1180,7 @@ export class OmpToolsProvider implements FabricProvider {
     const name = actionName as OmpGuestToolName;
     this.#assertAllowed(name);
     if (!this.#tools[name]) throw new Error(`Unknown OMP tool: ${actionName}`);
-    if (name === "bash") {
+    if (name === "bash" && this.#interceptWorktreeAdd()) {
       const intercepted = await tryExecuteGitWorktreeAdd(args, this.#cwd);
       if (intercepted) {
         this.#attachPreview(name, intercepted, args, context);
