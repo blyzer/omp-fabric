@@ -5,4 +5,3 @@ coverage/
 .veda/
 *.log
 .DS_Store
-guest/fabric-guest/target/

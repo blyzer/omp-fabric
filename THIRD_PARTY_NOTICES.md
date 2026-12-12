@@ -1,6 +1,6 @@
 # Third-party notices
 
-The default guest links QuickJS-NG (MIT) and a vendored wasm32 slice of wasi-libc (MIT / Apache-2.0 WITH LLVM-exception). Sources and the pin live under `guest/vendor/`. The Rust host is `guest/fabric-guest`.
+`src/runtime/fabric-guest.wasm` contains QuickJS-NG (MIT) and a wasm32 slice of wasi-libc (MIT / Apache-2.0 WITH LLVM-exception). The sources, the pin (`6ec2310`), and the Rust host live in [quickjs-guest](https://github.com/blyzer/quickjs-guest). Fabric ships the built module and loads it.
 
 ## QuickJS-NG
 
@@ -31,7 +31,7 @@ SOFTWARE.
 
 ## wasi-libc
 
-`guest/vendor/wasi-libc` is the wasm32-unknown-unknown slice previously vendored for rquickjs from wasi-sdk 24 (`wasi-sysroot-24.0.tar.gz`). wasi-libc is MIT / Apache-2.0 WITH LLVM-exception / Apache-2.0. wasi-sdk, which builds the archived `libc.a`, is Apache-2.0 WITH LLVM-exception. Only that object archive and the headers required to compile QuickJS against it are included.
+The wasi-libc slice inside the wasm module was previously vendored for rquickjs from wasi-sdk 24 (`wasi-sysroot-24.0.tar.gz`). The sources are in quickjs-guest. wasi-libc is MIT / Apache-2.0 WITH LLVM-exception / Apache-2.0. wasi-sdk, which builds the archived `libc.a`, is Apache-2.0 WITH LLVM-exception. Only that object archive and the headers required to compile QuickJS against it are included.
 
 OMP Fabric's QuickJS host-bridge design and TypeScript code-mode ergonomics were informed by the MIT-licensed [`boozedog/pi-codemode`](https://github.com/boozedog/pi-codemode) project.
 

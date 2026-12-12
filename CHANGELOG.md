@@ -6,7 +6,7 @@ This release adds durable steps that run on an [omp-supervisor](https://github.c
 
 ### Changed
 
-- The default `fabric_exec` guest is QuickJS-NG inside Fabric's Rust WASM host (`guest/fabric-guest`), loaded from `src/runtime/fabric-guest.wasm`. It replaces `@jitl/quickjs-singlefile-mjs-release-sync` and `quickjs-emscripten-core`. Isolation, the JSON host bridge, the WASM32 memory ceiling, typechecking outside the guest, and schema-enforce forcing `quickjs` are unchanged. `node-process` and `bun-process` stay the escape hatches for heaps above that ceiling. The caller's timeout starts after guest setup, so a 100ms actor predicate is not charged for parsing that setup. Each execution also gets its own WASM instance, and that instance's linear memory cannot grow past `executor.memoryLimitBytes` (rounded up to a 64 KiB page, and never below the engine image).
+- The default `fabric_exec` guest loads `src/runtime/fabric-guest.wasm`. The Rust host and vendored QuickJS-NG that produce that module live in [quickjs-guest](https://github.com/blyzer/quickjs-guest), not in this extension. It replaces `@jitl/quickjs-singlefile-mjs-release-sync` and `quickjs-emscripten-core`. Isolation, the JSON host bridge, the WASM32 memory ceiling, typechecking outside the guest, and schema-enforce forcing `quickjs` are unchanged. `node-process` and `bun-process` stay the escape hatches for heaps above that ceiling. The caller's timeout starts after guest setup, so a 100ms actor predicate is not charged for parsing that setup. Each execution also gets its own WASM instance, and that instance's linear memory cannot grow past `executor.memoryLimitBytes` (rounded up to a 64 KiB page, and never below the engine image).
 
 ### Added
 
