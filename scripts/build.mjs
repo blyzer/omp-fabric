@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { build } from "esbuild";
 
 const primaryEntryPoints = [
@@ -84,4 +86,13 @@ if (unstableLazyImports.length > 0) {
   throw new Error(
     `Package-local dynamic imports must use stable entry paths:\n${unstableLazyImports.join("\n")}`,
   );
+}
+
+const guestWasm = join("src", "runtime", "fabric-guest.wasm");
+for (const output of Object.keys(result.metafile.outputs)) {
+  if (!output.endsWith(".js")) continue;
+  if (!readFileSync(output, "utf8").includes("fabric-guest.wasm")) continue;
+  const destination = join(dirname(output), "fabric-guest.wasm");
+  mkdirSync(dirname(destination), { recursive: true });
+  copyFileSync(guestWasm, destination);
 }

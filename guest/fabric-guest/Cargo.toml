@@ -1,0 +1,20 @@
+[package]
+name = "fabric-guest"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Rust WASM boundary around QuickJS-NG for the omp-fabric guest"
+
+[lib]
+crate-type = ["cdylib"]
+
+[build-dependencies]
+cc = "1.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

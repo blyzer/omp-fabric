@@ -10,7 +10,7 @@ const MAX_PREDICATE_SOURCE_CHARS = 16_000;
 const PREDICATE_TIMEOUT_MS = 100;
 const PREDICATE_MEMORY_BYTES = 16 * 1024 * 1024;
 
-// Lazy: importing the QuickJS runtime eagerly would pull the WASM singlefile and
+// Lazy: importing the QuickJS runtime eagerly would pull the WASM guest and
 // the TypeScript chain into the extension module graph, regressing the deferred
 // initialization work in execution-service.
 let runtimeInstance: QuickJsRuntime | undefined;

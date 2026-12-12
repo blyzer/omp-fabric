@@ -4,6 +4,10 @@
 
 This release adds durable steps that run on an [omp-supervisor](https://github.com/Xytronix/omp-supervisor) hub, on local or SSH machines, and settle from the hub's completion callbacks without polling. The design and its trade-offs are in [Durable steps](docs/durable-steps-proposal.md), and the setup is in [Supervisor steps](docs/supervisor.md). It needs a hub that accepts `idempotency_key` and non-Grok callback webhooks (blyzer/omp-supervisor#1). It also merges upstream through 1.29.0, which includes the fix that lets the durable resident host start on OMP 19.2 and later.
 
+### Changed
+
+- The default `fabric_exec` guest is QuickJS-NG inside Fabric's Rust WASM host (`guest/fabric-guest`), loaded from `src/runtime/fabric-guest.wasm`. It replaces `@jitl/quickjs-singlefile-mjs-release-sync` and `quickjs-emscripten-core`. Isolation, the JSON host bridge, the WASM32 memory ceiling, typechecking outside the guest, and schema-enforce forcing `quickjs` are unchanged. `node-process` and `bun-process` stay the escape hatches for heaps above that ceiling.
+
 ### Added
 
 - A `supervisor` provider runs durable steps as omp-supervisor jobs, on the hub's machine, an SSH target, or after another step through a Supervisor schedule. Each step is recorded in the mesh as `supervisor/steps/<stepId>` before the hub is called and is launched with an idempotency key, so retrying `supervisor.start` after a crash or a lost answer returns the original job instead of launching a second one. It is off by default (`supervisor.enabled`), needs the mesh, and needs a hub that accepts `idempotency_key`.

@@ -1198,7 +1198,7 @@ export const buildFabricSettingsItems = (
 
   const executorMemoryDescription = (): string =>
     config.executor.runtime === "quickjs"
-      ? "Maximum QuickJS heap size. WASM32 limits this to less than 4 GiB."
+      ? "Maximum QuickJS-NG heap inside the WASM guest. WASM32 limits this to less than 4 GiB."
       : config.executor.runtime === "bun-process"
         ? "Heap target for the disposable Bun process. Bun ignores V8 heap flags, so this limit is not enforced."
         : "V8 old-generation heap limit for the disposable Node process. Large allocations may destabilize the system.";
@@ -1312,7 +1312,7 @@ export const buildFabricSettingsItems = (
             description:
               config.schema.mode === "enforce"
                 ? "Schema enforce mode requires the isolated QuickJS runtime."
-                : "QuickJS is isolated and limited by WASM32. Node/Bun processes support larger heaps but are an unsafe trusted-code escape hatch, not a security sandbox.",
+                : "QuickJS-NG in the Rust WASM host is isolated and limited by WASM32. Node/Bun processes support larger heaps but are an unsafe trusted-code escape hatch, not a security sandbox.",
             values: config.schema.mode === "enforce" ? ["quickjs"] : EXECUTOR_RUNTIMES,
           }),
           setting("executor.timeoutMs", "Timeout", formatMs(config.executor.timeoutMs), {
