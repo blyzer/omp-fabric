@@ -137,3 +137,51 @@ it("requires matching independent evidence and successful CI on the open PR head
   fs.writeFileSync(path.join(cwd, "dirty"), "edit");
   expect((await assess()).blockers).toContain("no-current-certificate");
 });
+
+it("reuses only opted-in independent evidence for the same tree with fresh CI", async () => {
+  const { git, cwd, store, open } = await fixture();
+  git("init", "-q");
+  git("commit", "--allow-empty", "-qm", "original");
+  const original = git("rev-parse", "HEAD");
+  const reviewer = { ...identity, sessionId: "other" };
+  const input = { cwd, identity: reviewer, independent: true, git: true };
+  await expect(store.verify({ ...input, git: false, treeSafe: true })).rejects.toThrow("requires git");
+  const assess = (reuseMaxAgeMs?: number, state = "SUCCESS") => {
+    const oid = git("rev-parse", "HEAD");
+    const statusCheckRollup = {
+      state, contexts: {
+        checkRunCountsByState: [{ state: "SUCCESS", count: 1 }], statusContextCountsByState: [],
+      },
+    };
+    return assessReadiness(open(), { repo: "owner/project", pr: 1, reuseMaxAgeMs }, cwd,
+      undefined, async () => ({
+        state: "OPEN", headRefOid: oid, commits: { nodes: [{ commit: { oid, statusCheckRollup } }] },
+      }));
+  };
+  await store.verify(input);
+  git("commit", "--amend", "--allow-empty", "-qm", "new message");
+  expect((await assess(60000)).ready).toBe(false);
+  git("checkout", "-q", original);
+  const pass = await store.verify({ ...input, treeSafe: true });
+  expect(pass.certificate?.reusableTree).toBe(git("rev-parse", "HEAD^{tree}"));
+  expect(await assess(60000)).toMatchObject({ ready: true, reused: false });
+  git("commit", "--allow-empty", "-qm", "identical tree");
+  expect((await assess()).ready).toBe(false);
+  expect((await assess(1)).ready).toBe(false);
+  expect((await assess(60000, "FAILURE")).ready).toBe(false);
+  expect(await assess(60000)).toMatchObject({
+    ready: true, reused: true, verifiedHead: original, prHead: git("rev-parse", "HEAD"),
+    certificateId: pass.certificate?.certificateId,
+  });
+  expect(store.get(cwd).certification.current).toBeNull();
+  fs.writeFileSync(path.join(cwd, "change"), "different");
+  expect((await assess(60000)).ready).toBe(false);
+  git("add", "change");
+  git("commit", "-qm", "different tree");
+  expect((await assess(60000)).ready).toBe(false);
+  git("checkout", "-q", "HEAD^");
+  fs.writeFileSync(path.join(cwd, "dirty"), "edit");
+  expect((await store.verify(input)).certified).toBe(false);
+  fs.unlinkSync(path.join(cwd, "dirty"));
+  expect((await assess(60000)).ready).toBe(false);
+});

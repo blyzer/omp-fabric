@@ -1055,7 +1055,8 @@ interface FabricStateVerificationResult {
   resultDigest: string;
 }
 interface FabricStateApi {
-  readiness(args: { repo: string; pr: number }): Promise<{
+  readiness(args: { repo: string; pr: number; reuseMaxAgeMs?: number }): Promise<{
+    reused: boolean;
     ready: boolean;
     blockers: string[];
     ci: "passed" | "failed" | "pending" | "missing" | "unknown";
@@ -1079,7 +1080,7 @@ interface FabricStateApi {
     certifications: unknown[];
   }>;
   complexity(args?: { files?: string[]; paths?: string[] }): Promise<{ files: FabricStateComplexityFile[]; netDelta: number }>;
-  verify(args?: { independent?: boolean; git?: boolean; labels?: string[]; includeArchived?: boolean; timeoutMs?: number; label?: string }): Promise<FabricStateVerificationResult>;
+  verify(args?: { treeSafe?: boolean; independent?: boolean; git?: boolean; labels?: string[]; includeArchived?: boolean; timeoutMs?: number; label?: string }): Promise<FabricStateVerificationResult>;
   goal(args: { check: string; description?: string; command?: string; cmd?: string; predicate?: string }): Promise<FabricMeshStateEntry<{ check: string; description?: string }>>;
   checkGoal(args?: { timeoutMs?: number }): Promise<{
     passed: boolean;

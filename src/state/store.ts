@@ -1,4 +1,4 @@
-import { cleanGitHead } from "./git.js";
+import { cleanGitHead, commitTree } from "./git.js";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import {
@@ -365,6 +365,7 @@ const toCertificate = (
       verifierSessionId && verifierSessionId !== transitionSessionId
       ? { independent: { transitionSessionId, verifierSessionId } }
       : {}),
+    ...(typeof data.reusableTree === "string" ? { reusableTree: data.reusableTree } : {}),
     ...(typeof data.gitHead === "string" ? { gitHead: data.gitHead } : {}),
     certificateId: event.id,
     sequence: event.sequence,
@@ -1328,7 +1329,22 @@ export class StateStore {
     }
   }
 
+  // Only the latest durable verdict for this exact transition is eligible.
+  // Never search historical passes or make an old certificate current.
+  reusableCertificate(cwd: string, sha: string, maxAgeMs: number): StateCertificate | undefined {
+    const head = this.readHead();
+    if (!head || !Number.isSafeInteger(maxAgeMs) || maxAgeMs <= 0) return undefined;
+    const candidate = durableCurrentCertificate(head, latestTransitionOutcomes(this.stateEvents()));
+    if (!candidate?.reusableTree || !candidate.independent || !candidate.gitHead ||
+        candidate.gitHead === sha) return undefined;
+    const age = Date.now() - candidate.ts;
+    if (!Number.isFinite(age) || age < 0 || age > maxAgeMs) return undefined;
+    if (commitTree(cwd, sha) !== candidate.reusableTree || cleanGitHead(cwd) !== sha) return undefined;
+    return { ...candidate, current: false };
+  }
+
   async verify(input: {
+    treeSafe?: boolean;
     independent?: boolean;
     git?: boolean;
     labels?: string[];
@@ -1338,6 +1354,9 @@ export class StateStore {
     signal?: AbortSignal | undefined;
     identity: MeshIdentity;
   }): Promise<VerificationReport> {
+    if (input.treeSafe && (!input.git || !input.independent)) {
+      throw new Error("treeSafe requires git and independent verification");
+    }
     const verificationHead = this.readHead();
     const transitionSessionId = verificationHead?.transitionSessionId;
     const verifierSessionId = input.identity.sessionId;
@@ -1359,6 +1378,8 @@ export class StateStore {
       };
     }
     const gitHead = input.git ? cleanGitHead(input.cwd) : undefined;
+    const reusableTree = input.treeSafe && gitHead ? commitTree(input.cwd, gitHead) : undefined;
+    if (input.treeSafe && gitHead && !reusableTree) throw new Error("Cannot resolve Git tree");
     const boundedHeadLabel = verificationHead
       ? truncateUtf8(verificationHead.label, EVENT_TEXT_MAX_BYTES)
       : undefined;
@@ -1578,6 +1599,7 @@ export class StateStore {
           data: {
             certificationStatus: "certified",
             ...(input.independent ? { transitionSessionId } : {}),
+            ...(reusableTree ? { reusableTree } : {}),
             ...(gitHead ? { gitHead } : {}),
             targets,
             targetChunk: { index, count: targetChunks.length },

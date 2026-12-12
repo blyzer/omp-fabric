@@ -140,6 +140,7 @@ export interface StateCertificationHead {
 
 export interface StateCertificate {
   independent?: { transitionSessionId: string; verifierSessionId: string };
+  reusableTree?: string;
   gitHead?: string;
   certificateId: string;
   sequence: number;

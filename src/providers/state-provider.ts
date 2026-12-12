@@ -79,6 +79,10 @@ const verifySchema = {
       type: "boolean",
       description: "Require a different host session from the current transition creator. Omit labels.",
     },
+    treeSafe: {
+      type: "boolean",
+      description: "Allow reuse for identical Git trees only when all evidence is independent of commit metadata and history. Requires git and independent.",
+    },
     git: { type: "boolean", description: "Bind to a clean Git commit and recheck freshness on reads" },
     timeoutMs: { type: "number", minimum: 1, description: "Per-command timeout (default 30s)" },
   },
@@ -136,6 +140,10 @@ const readinessSchema = {
   properties: {
     repo: { type: "string", description: "GitHub owner/repository" },
     pr: { type: "integer", minimum: 1 },
+    reuseMaxAgeMs: {
+      type: "integer", minimum: 1,
+      description: "Opt into identical-tree reuse for evidence up to this age in milliseconds",
+    },
   },
   required: ["repo", "pr"],
   additionalProperties: false,
@@ -355,6 +363,7 @@ export class StateProvider implements FabricProvider {
           name: "verify",
         });
         const result = await this.#store.verify({
+          treeSafe: args.treeSafe === true,
           independent: args.independent === true,
           git: args.git === true,
           ...(labels ? { labels } : {}),

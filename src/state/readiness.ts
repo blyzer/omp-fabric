@@ -86,14 +86,18 @@ export async function assessReadiness(
   }
   // Read the local binding after the network round trip.
   const { head, certification } = store.get(cwd);
-  const current = certification.current;
+  const reusedCertificate = !certification.current && pull?.state === "OPEN" &&
+    ci === "passed" && typeof args.reuseMaxAgeMs === "number"
+    ? store.reusableCertificate(cwd, pull.headRefOid, args.reuseMaxAgeMs)
+    : undefined;
+  const current = certification.current ?? reusedCertificate;
   const blockers: string[] = [];
   if (pull && pull.state !== "OPEN") blockers.push("pr-not-open");
   if (ci !== "passed") blockers.push("ci-" + ci);
   if (!current) blockers.push("no-current-certificate");
   else {
     if (!current.gitHead) blockers.push("no-git-binding");
-    else if (pull && current.gitHead !== pull.headRefOid) blockers.push("head-mismatch");
+    else if (!reusedCertificate && pull && current.gitHead !== pull.headRefOid) blockers.push("head-mismatch");
     const sessions = current.independent;
     if (!sessions?.verifierSessionId || !sessions.transitionSessionId ||
         sessions.transitionSessionId !== head?.transitionSessionId ||
@@ -103,6 +107,7 @@ export async function assessReadiness(
   }
   return {
     ready: blockers.length === 0, blockers, ci, repo, pr,
+    reused: !!reusedCertificate && blockers.length === 0,
     prHead: pull?.headRefOid ?? null, verifiedHead: current?.gitHead ?? null,
     certificateId: current?.certificateId ?? null,
   };
