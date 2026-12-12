@@ -16,3 +16,16 @@ export const cleanGitHead = (cwd: string): string | undefined => {
     return undefined;
   }
 };
+
+// Resolve a specific object, never a moving branch name or replacement ref.
+export function commitTree(cwd: string, sha: string): string | undefined {
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)) return undefined;
+  try {
+    const tree = execFileSync("git", [
+      "--no-replace-objects", "rev-parse", "--verify", sha + "^{tree}",
+    ], { cwd, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return tree.length === sha.length && /^[a-f0-9]+$/.test(tree) ? tree : undefined;
+  } catch {
+    return undefined;
+  }
+}

@@ -141,13 +141,71 @@ By default the fold finds the last representation transition and drops earlier t
 
 `{ files? }` counts the requested project-relative files and compares them with the ledger. Omit `files` to inspect every recorded file. The result carries supported-language counts, current and recorded deltas, unsupported entries, and `netDelta`.
 
+### `state.readiness` (network)
+
+After a second session verifies the current transition with both `git: true` and `independent: true`, check delivery readiness from the same clean checkout.
+
+```ts
+const report = await state.readiness({ repo: "owner/project", pr: 14 });
+return { ready: report.ready, blockers: report.blockers, ci: report.ci };
+```
+
+The action uses an authenticated GitHub CLI (`gh`) to query github.com once, with a 15-second timeout. It reads the local certificate after the query. It does not rerun evidence, start CI, approve a review, change the checkout, or merge the PR.
+
+By default, a positive result requires an open PR, a current certificate with distinct transition and verifier sessions, an exact commit match, and a successful GitHub status rollup with at least one successful check or commit status. Skipped checks alone cannot satisfy this requirement. The result includes `prHead`, `verifiedHead`, and `certificateId`. Missing information is represented by null.
+
+| Blocker | What to check |
+| --- | --- |
+| `no-current-certificate` | Check the mesh, current transition, and checkout cleanliness. |
+| `no-git-binding`, `no-independent-verification` | Verify the transition from another session with both options enabled. |
+| `head-mismatch` | Check out and independently verify the current PR commit. |
+| `pr-not-open` | Confirm the PR number and state. |
+| `ci-failed`, `ci-pending`, `ci-missing` | Inspect checks in OMP or GitHub. |
+| `ci-unknown` | Check GitHub access, the PR identifier, and whether the head changed during the query. |
+
+Readiness is an advisory snapshot. GitHub branch protection, required reviews, draft status, merge conflicts and merge queue requirements remain separate. A passing rollup can precede checks that have yet to register. Session separation does not prove code authorship.
+
+#### Reusing evidence after a commit rewrite
+
+By default, a new commit needs a new verification. For evidence that depends only on tracked content, the verifying session can opt into reuse. For example, a commit message edit changes the commit SHA even when all tracked files remain identical.
+
+```ts
+// In a separate session, when running evidence on the original commit
+await state.verify({ independent: true, git: true, treeSafe: true });
+```
+
+```ts
+// In the same mesh after the rewrite, allow up to ten minutes of reuse
+const report = await state.readiness({
+  repo: "owner/project", pr: 14, reuseMaxAgeMs: 600_000,
+});
+return { ready: report.ready, reused: report.reused,
+  verifiedHead: report.verifiedHead, prHead: report.prHead };
+```
+
+Both options are required for reuse. The latest durable certificate must still cover the same state transition, carry an independent verification, and fall within the requested age. The clean local checkout must match the open PR's current SHA and have exactly the recorded root tree. GitHub must report passing CI on that SHA. A failed rerun prevents fallback to an older pass.
+
+When `reused` is true, `verifiedHead` identifies the original commit and `prHead` identifies the new one. The assessment neither writes a certificate nor resets the original timestamp. The age limit applies only to reuse across commits. Exact matches retain the default behavior.
+
+Only declare `treeSafe` when every check is independent of commit history, branch, build metadata, ignored files, external services and other inputs outside the tree. Fabric cannot infer this from a command. A successful assessment does not carry over GitHub approvals. Partial patch matches and stacks with different resulting trees require new verification.
+
 ### `state.verify`: risk `execute`
 
-`{ labels?, includeArchived?, timeoutMs?, git? }` selects the current head when you omit `labels`. With labels supplied, it selects the active transitions that match. Archived transitions stay out unless you set `includeArchived: true`.
+`{ labels?, includeArchived?, timeoutMs?, git?, independent?, treeSafe? }` selects the current head when you omit `labels`. With labels supplied, it selects the active transitions that match. Archived transitions stay out unless you set `includeArchived: true`.
 
 Use `await state.verify({ git: true })` to bind a certificate to the checked-out commit. This requires a clean Git checkout before and after evidence runs. An unavailable Git executable, an unborn branch, a dirty checkout (including ordinary untracked files), or a changed commit fails verification with `git-state`. Keep generated files and mesh storage outside the checkout or ignored.
 
 Read `(await state.get()).certification.current` and check its `gitHead` before relying on Git evidence. History retains old certificates with `current: false` while the checkout differs. Returning to the same clean commit can make a certificate current again. This checks snapshots only. Ignored files, transient changes, and the identity of the reviewer are outside its scope. Each Git-bound read may synchronously wait for Git status. Ordinary verification remains independent of Git and can replace a bound certificate, so request `git: true` on each run that requires the binding.
+
+### Verification by a second session
+
+Call `await state.verify({ independent: true, git: true })` from a second OMP session sharing the same mesh. Omit `git` for a workflow without a checkout. Fabric compares the host session that recorded the current transition with the host session running verification. The caller cannot supply either ID as a tool argument. A different agent name within the same session is insufficient.
+
+An ineligible request returns an `independent-session` failure before running evidence or changing the previous certificate. This happens when the sessions match, either ID is missing (including older transitions), or the request supplies labels. Only the current transition has a durable creator binding. A successful certificate records `independent.transitionSessionId` and `independent.verifierSessionId`. Require that field on the current certificate when evaluating independence. Ordinary verification can replace it with an unmarked certificate.
+
+The check establishes separation between two sessions. A single person can control both. It cannot establish who wrote every file, whether a reviewer examined the diff, or whether evidence commands are safe to run. Use trusted evidence and trusted mesh storage. The mesh provider reserves writes to `state/current` and publication to `fabric.state` for the state layer. Direct filesystem access remains outside this boundary.
+
+### Evidence execution
 
 Commands run sequentially with a per-command timeout of 30 seconds by default. The layer streams combined stdout and stderr. It does not accumulate output without limit. Each report keeps at most a 32 KiB UTF-8 prefix per command, plus `outputBytes`, `outputOmittedBytes`, and a digest of the complete byte stream. Results also apply byte bounds to claims, commands, and errors, and each carries digest and omission metadata. Verification events use smaller bounded prefixes, bounded result and reason arrays, and target chunks, so each payload stays comfortably below the default 256 KiB mesh limit. Each result includes `{ claim, command, status, exitCode, output, outputBytes, outputOmittedBytes, outputDigest, error? }`. The `status` field is one of:
 

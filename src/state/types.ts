@@ -74,6 +74,7 @@ interface StateHeadCommitProof {
 }
 
 export interface StateHeadValue {
+  transitionSessionId?: string;
   protocolVersion?: number;
   commitProof?: StateHeadCommitProof;
   transitionSequence?: number;
@@ -138,6 +139,8 @@ export interface StateCertificationHead {
 }
 
 export interface StateCertificate {
+  independent?: { transitionSessionId: string; verifierSessionId: string };
+  reusableTree?: string;
   gitHead?: string;
   certificateId: string;
   sequence: number;
@@ -152,6 +155,7 @@ export interface StateCertificate {
 
 export interface VerificationFailure {
   reason:
+    | "independent-session"
     | "git-state"
     | "missing-target"
     | "missing-evidence"
