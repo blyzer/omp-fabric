@@ -138,6 +138,7 @@ export interface StateCertificationHead {
 }
 
 export interface StateCertificate {
+  gitHead?: string;
   certificateId: string;
   sequence: number;
   certificationStatus: "certified";
@@ -151,6 +152,7 @@ export interface StateCertificate {
 
 export interface VerificationFailure {
   reason:
+    | "git-state"
     | "missing-target"
     | "missing-evidence"
     | "nonzero-exit"
