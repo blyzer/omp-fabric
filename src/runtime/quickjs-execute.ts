@@ -18,6 +18,9 @@ import type { FabricHostCall, FabricSandboxOptions, FabricSandboxResult } from "
 import { OMP_GUEST_ENTRYPOINT, transpileFabricCodeWithSourceMap } from "./type-checker.js";
 
 const HOST_TASK_SETTLE_GRACE_MS = 250;
+// Guest setup is host bootstrap, not the caller's program. A 100ms actor
+// predicate cannot afford to parse it on a cold Windows runner.
+const SETUP_BUDGET_MS = 5_000;
 
 const parseHostArgs = (argsJson: string): Record<string, unknown> => {
   try {
@@ -72,9 +75,10 @@ export const executeQuickJs = async (
   let timedOut = false;
   let interruptedByDeadline = false;
   let sessionLive = true;
-  const executionStartedAt = Date.now();
+  let bootstrapping = true;
+  let executionStartedAt = Date.now();
   let effectiveTimeoutMs = options.timeoutMs;
-  let executionDeadlineAt = executionStartedAt + effectiveTimeoutMs;
+  let executionDeadlineAt = executionStartedAt + SETUP_BUDGET_MS;
   let timeout: NodeJS.Timeout | undefined;
   let rejectDeadline: ((error: Error) => void) | undefined;
   let abortHandler: (() => void) | undefined;
@@ -205,7 +209,9 @@ export const executeQuickJs = async (
     const error = aborted
       ? "Execution cancelled"
       : deadlineExceeded
-        ? timeoutMessage()
+        ? bootstrapping
+          ? "Fabric guest setup timed out"
+          : timeoutMessage()
         : remap
           ? remapGuestErrorText(text, remap.map, remap.lines)
           : text;
@@ -233,6 +239,10 @@ export const executeQuickJs = async (
       const gate = guest.readResult(session);
       return failure(gate.text || "Fabric guest failed to install the execution gate", undefined);
     }
+    bootstrapping = false;
+    executionStartedAt = Date.now();
+    effectiveTimeoutMs = options.timeoutMs;
+    executionDeadlineAt = executionStartedAt + effectiveTimeoutMs;
 
     const guestBundle = options.transpiledCode === undefined
       ? transpileFabricCodeWithSourceMap(code)
@@ -293,7 +303,9 @@ export const executeQuickJs = async (
       error: cancelled
         ? "Execution cancelled"
         : deadlineExceeded
-          ? timeoutMessage()
+          ? bootstrapping
+            ? "Fabric guest setup timed out"
+            : timeoutMessage()
           : error instanceof Error
             ? error.message
             : String(error),
