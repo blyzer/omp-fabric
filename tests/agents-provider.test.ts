@@ -2555,3 +2555,27 @@ it("rejects a local step if the hub claims its ID during the dependency wait", a
   expect(agents.list()).toHaveLength(1);
   expect(mesh.get("execution/steps/child")).toBeUndefined();
 });
+
+it("reconciles a reserved step after a lost ledger confirmation without spawning twice", async () => {
+  const { agents, mesh, provider } = setup();
+  const write = mesh.put.bind(mesh);
+  let fail = true;
+  vi.spyOn(mesh, "put").mockImplementation(async input => {
+    if (input.key === "execution/steps/recover" && input.ifVersion === 1 && fail) {
+      fail = false;
+      throw new Error("lost ledger reply");
+    }
+    return write(input);
+  });
+  const start = () => provider.invoke("spawn", { task: "recover", stepId: "recover" }, context);
+  await expect(start()).rejects.toThrow(/lost ledger/);
+  const id = agents.list()[0]!.id;
+  expect(await start()).toMatchObject({id});
+  expect(mesh.get("execution/steps/recover")?.value).toMatchObject({state:"launched",id});
+  expect(agents.list()).toHaveLength(1);
+  await agents.wait(id);
+  await vi.waitFor(async () => {
+    const events = await mesh.read({topic:"fabric.execution"});
+    expect(events.map(event=>event.data)).toEqual([{version:1, owner:"omp", id, status:"completed"}]);
+  });
+});

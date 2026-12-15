@@ -981,3 +981,74 @@ it("observes resident dependency completion across atomic replacements and abort
     await state.participants.close();
   }
 });
+
+it.skipIf(!hasResidentHost || !hasHostModel || process.platform === "win32")(
+  "runs a resident chain after client shutdown and cancels a queued sibling", { timeout: 60_000 }, async () => {
+    const state = await rootHarness("resident-chain");
+    const client = new ResidencyClient({ ...state, hostPath });
+    const first = await client.spawnAgent({ task: "STREAM_PREVIEW", transport: "process", residency: "durable" });
+    const queue = (id: string, after: string) => client.spawnAgent(
+      { task: "queued", transport: "process", residency: "durable" }, undefined, { reservedId:id, after });
+    const second = await queue("a".repeat(32), first.id);
+    const third = await queue("b".repeat(32), second.id);
+    const sibling = await queue("c".repeat(32), first.id);
+    expect(second.status).toBe("queued");
+    expect((await client.cancelPending(sibling.id)).status).toBe("stopped");
+    await client.close();
+    await state.participants.close();
+    const reconnect = new ResidencyClient({ ...state, hostPath });
+    await waitFor(() => reconnect.statusAgent(third.id).status === "completed", 20_000);
+    expect(reconnect.statusAgent(second.id).status).toBe("completed");
+    expect(reconnect.statusAgent(sibling.id).status).toBe("stopped");
+    await reconnect.close();
+  });
+
+describe("resident dependency recovery", () => {
+  it("resumes queued work after restart and never repeats an uncertain launch", async () => {
+    const { ResidentDependencies } = await import("../src/residency/dependencies.js");
+    const state = await rootHarness("queue-recovery");
+    const root = state.config.residencyRoot;
+    const parent = "1".repeat(32);
+    const child = "2".repeat(32);
+    const uncertain = "3".repeat(32);
+    const pending = path.join(root, "pending");
+    const parentDir = path.join(root, "runs", parent);
+    fs.mkdirSync(parentDir, {recursive:true});
+    fs.mkdirSync(pending, {recursive:true});
+    const record = { rootId:state.config.rootId, after:parent, request:{task:"test"}, createdAt:Date.now(), retries:2 };
+    fs.writeFileSync(path.join(pending, child+".json"), JSON.stringify({...record,id:child,phase:"waiting"}));
+    fs.writeFileSync(path.join(pending, uncertain+".json"), JSON.stringify({...record,id:uncertain,phase:"dispatching"}));
+    const worker = path.join(root, "runs", uncertain);
+    fs.mkdirSync(worker, { recursive: true });
+    const running = JSON.stringify({ id: uncertain, status: "running" });
+    fs.writeFileSync(path.join(worker, "status.json"), running);
+    const launches:string[] = [];
+    const outcomes:string[] = [];
+    const manager = new AgentManager(repo, state.config.agents, {workerPath:fakeWorker,runRoot:path.join(root,"runs")});
+    const queue = new ResidentDependencies(state.config,manager,async (_,id)=>{
+      launches.push(id);
+      return {id,name:"test",status:"running",runner:"omp",transport:"process",cwd:repo};
+    },(id,status)=>outcomes.push(id+status));
+    try {
+      queue.recover();
+      expect(launches).toEqual([]);
+      fs.writeFileSync(path.join(parentDir,"status.json"),JSON.stringify({id:parent,status:"completed"}));
+      await waitFor(()=>!queue.active);
+      expect(launches).toEqual([child]);
+      expect(outcomes).toEqual([]);
+      expect(fs.readFileSync(path.join(worker, "status.json"), "utf8")).toBe(running);
+      const client = new ResidencyClient({ ...state, hostPath });
+      expect(() => client.statusAgent(uncertain)).toThrow(/indeterminate/);
+      fs.writeFileSync(path.join(worker, "status.json"), JSON.stringify({ id: uncertain, status: "completed" }));
+      expect(client.statusAgent(uncertain).status).toBe("completed");
+      await client.close();
+      expect(fs.readdirSync(pending)).toEqual([]);
+      queue.recover();
+      expect(launches).toEqual([child]);
+    } finally {
+      await queue.close();
+      await manager.close();
+      await state.participants.close();
+    }
+  });
+});

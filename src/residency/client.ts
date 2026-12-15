@@ -124,6 +124,9 @@ export class ResidencyClient {
   start(): void {
     if (this.#deliveryTimer || this.#closed || !this.options.mainAgent.local) return;
     this.syncOmpModels();
+    const pending = path.join(this.options.config.residencyRoot, "pending");
+    if (fs.existsSync(pending) && fs.readdirSync(pending).some(name => name.endsWith(".json")) && !this.#liveOwner())
+      void this.ensureHost().catch(error => console.warn("Resident recovery failed", error));
     this.#deliveryTimer = setInterval(
       () => void this.#drainDeliveries().catch(() => undefined),
       Math.max(20, this.options.config.mesh.actorPollMs),
@@ -221,7 +224,8 @@ export class ResidencyClient {
     return response.actor;
   }
 
-  async spawnAgent(request: AgentRunRequest, signal?: AbortSignal): Promise<AgentHandleInfo> {
+  async spawnAgent(request: AgentRunRequest, signal?: AbortSignal,
+    reservation?: { reservedId: string; after?: string; recoveryRetries?: number }): Promise<AgentHandleInfo> {
     validateAgentCwdRequest(request);
     const resolvedRequest = request.cwd === undefined
       ? request
@@ -230,7 +234,7 @@ export class ResidencyClient {
     const response = await this.#command(
       {
         format: RESIDENT_HOST_FORMAT,
-        operation: "spawn",
+        ...(reservation ? { operation: "reservedSpawn" as const, ...reservation } : { operation: "spawn" as const }),
         requestId: randomUUID(),
         rootId: this.options.config.rootId,
         request: { ...resolvedRequest, residency: "durable" },
@@ -239,8 +243,16 @@ export class ResidencyClient {
       signal,
     );
     if (!response.handle) throw new Error("Fabric resident host returned no agent handle");
-    await this.#waitForParticipant(response.handle.id, "agent");
+    if (response.handle.status !== "queued") await this.#waitForParticipant(response.handle.id, "agent");
     return response.handle;
+  }
+
+  async cancelPending(id: string) {
+    await this.#command({
+      format: RESIDENT_HOST_FORMAT, operation: "cancelPending", id,
+      requestId: randomUUID(), rootId: this.options.config.rootId, createdAt: Date.now(),
+    });
+    return this.statusAgent(id);
   }
 
   hasAgent(id: string): boolean {
@@ -257,6 +269,8 @@ export class ResidencyClient {
     const metadata = this.#metadata(id);
     if (!metadata) throw new Error(`Unknown durable Fabric agent: ${id}`);
     const record = readJson<AgentRunRecord>(path.join(metadata.runDirectory, "status.json"));
+    if (metadata.interrupted && (!record || record.id !== id || !terminal(record.status)))
+      throw new Error(metadata.interrupted);
     if (!record || record.id !== metadata.id) return structuredClone(metadata.handle);
     return {
       ...record,

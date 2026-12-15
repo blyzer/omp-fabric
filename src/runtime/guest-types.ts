@@ -678,7 +678,7 @@ declare function ask(input: {prompt:string; target:{kind:"adapter"; ref:string; 
 interface FabricAgentsApi {
   run(args: FabricAgentRequest): Promise<FabricAgentResult>;
   handoff(args: FabricHandoffRequest): Promise<FabricHandoffResult>;
-  spawn(args: FabricAgentRequest & { stepId?: string; after?: string }): Promise<FabricAgentHandle>;
+  spawn(args: FabricAgentRequest & { stepId?: string; after?: string; recoveryRetries?: number }): Promise<FabricAgentHandle>;
   wait(args: FabricAgentTargetArgs): Promise<FabricAgentResult>;
   status(args: FabricAgentTargetArgs): Promise<FabricAgentResult | FabricAgentHandle | FabricMainAgentInfo | FabricActorInfo | FabricParticipantInfo>;
   list(args?: { scope?: FabricParticipantScope }): Promise<Array<FabricAgentResult | FabricAgentHandle | FabricParticipantInfo>>;
@@ -1649,6 +1649,7 @@ interface FabricExecutionApi {
     stepId?: string;
     machine?: string;
     after?: string;
+    recoveryRetries?: number;
     model?: string;
     thinking?: FabricThinking;
     cwd?: string;

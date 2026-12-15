@@ -877,14 +877,16 @@ export class AgentsProvider implements FabricProvider {
         const durableRequest = request.residency === "durable" && request.cwd !== undefined
           ? { ...request, cwd: this.manager.resolveCwd(request.cwd) }
           : request;
-        const launch = async () => {
+        const launch = async (reservedId?: string, after?: string, retries?: number) => {
           if (durableRequest.residency === "durable")
-            return this.#resident().spawnAgent(durableRequest, context.signal);
-          const handle = await this.manager.spawn(durableRequest, context.signal);
+            return this.#resident().spawnAgent(durableRequest, context.signal, reservedId ? {
+              reservedId, ...(after ? { after } : {}), ...(retries !== undefined ? { recoveryRetries: retries } : {}),
+            } : undefined);
+          const handle = await this.manager.spawn(durableRequest, context.signal, reservedId);
           this.manager.detachSignal(handle.id);
           return handle;
         };
-        const handle = args.stepId === undefined && args.after === undefined
+        const handle = args.stepId === undefined && args.after === undefined && args.recoveryRetries === undefined
           ? await launch()
           : await localStep(this, args, durableRequest, launch, context.signal);
         this.participants.scheduleRefresh();
@@ -1746,6 +1748,8 @@ export class AgentsProvider implements FabricProvider {
   }
 
   async stopParticipant(id: string): Promise<unknown> {
+    if (this.residency?.hasAgent(id) && this.residency.statusAgent(id).status === "queued")
+      return this.residency.cancelPending(id);
     try {
       const result = await this.manager.stop(id);
       this.participants.scheduleRefresh();

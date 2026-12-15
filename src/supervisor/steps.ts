@@ -1,3 +1,4 @@
+import { notifyExecution } from "../mesh/execution-events.js";
 import { stableJsonHash } from "../core/stable-hash.js";
 import type { MeshIdentity, MeshStateEntry, MeshStore } from "../mesh/store.js";
 import { SupervisorToolError, type SupervisorClient } from "./client.js";
@@ -473,7 +474,13 @@ export class SupervisorSteps {
     if (stableJsonHash(previous) === stableJsonHash(next)) return previous;
     const value = { ...next, updatedAt: Date.now() };
     await this.#store.put({ key: stepKey(next.stepId), value, identity: this.#identity, ifVersion: version });
-    if (previous.state !== value.state) await this.#publish(`step.${value.state}`, value);
+    if (previous.state !== value.state) {
+      await this.#publish(`step.${value.state}`, value);
+      if (value.state === "settled" || value.state === "failed") {
+        const status = value.jobStatus === "done" ? "completed" : value.jobStatus === "canceled" ? "stopped" : "failed";
+        await notifyExecution(this.#store, this.#identity, "supervisor", value.stepId, status);
+      }
+    }
     return value;
   }
 
