@@ -102,6 +102,7 @@ OMP loads advanced patterns after direct user invocation. Run `/skill:fabric-gui
 | Help choosing the smallest advanced mechanism | `/skill:fabric-guide Choose a mechanism to audit every auth file and verify the findings.` |
 | Parallel audits, migrations, or research with verification | `/skill:fabric-workflow Audit every auth file and synthesize verified findings.` |
 | Work too big for one context window | `/skill:fabric-rlm Produce a compact architecture map of this repo.` |
+| Native goal monitoring inside Fabric code | `await supervisor.watch({ goal: "Verify the migration" })` |
 | A persistent watcher for one measurable goal | `/skill:fabric-supervisor Watch this migration until it is complete and tested.` |
 | A strict auditor for one feature design spec | `/skill:fabric-spec Implement docs/specs/checkout.md to the tee; nothing missing, nothing extra.` |
 | A quiet decision-point reviewer | `/skill:fabric-advisor Focus on migration correctness.` |
@@ -133,6 +134,7 @@ See the [interface & commands reference](docs/interface.md) for every view, keyb
 - [Configuration](docs/configuration.md): `fabric.json`, code modes, tool capture, approvals, and budgets.
 - [Code map](docs/codemap.md): the native symbol index, token-budgeted disclosure, and git co-change ranking.
 - [Judgment](docs/judgment.md): calibrated choice, bool, and score answers over one state, batched into a single backend request, and the four gates that read them.
+- [Consultations](docs/consultations.md) covers asking an OMP model, Fabric actor, Supervisor peer or extension tool.
 - [Supervisor steps](docs/supervisor.md): durable steps run as omp-supervisor jobs on local or SSH machines, with an idempotent step ledger in the mesh.
 - [Image](docs/image.md): generate and edit images through an ordered chain of up to 10 models, with four wire dialects and per-model dialect overrides.
 - [Memory & recall](docs/memory-recall.md): compact ranked hits, uniform follow calls, lossless expansion, and guest-local `memory.walk` computation.

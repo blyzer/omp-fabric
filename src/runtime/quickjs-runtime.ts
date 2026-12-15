@@ -718,7 +718,67 @@ globalThis.schema = __providerProxy("schema");
 globalThis.components = __providerProxy("components");
 globalThis.compact = __providerProxy("compact");
 globalThis.codemap = __providerProxy("codemap");
-globalThis.supervisor = __providerProxy("supervisor");
+// One explicit destination. Keep every call on its normal registry/approval path.
+globalThis.ask = async ({ prompt, provider, model, target, ...rest }) => {
+  if (typeof prompt !== "string" || !prompt.trim() || Object.keys(rest).length)
+    throw new Error("ask requires a prompt and a supported target");
+  if (target === undefined || target?.kind === "model") {
+    if (target && Object.keys(target).some(key => !["kind", "provider", "model"].includes(key)))
+      throw new Error("Unknown model selector");
+    if (target && (provider !== undefined || model !== undefined))
+      throw new Error("Put model selectors in a single location");
+    return __call("agents.consult", {prompt, provider: target ? target.provider : provider, model: target ? target.model : model});
+  }
+  if (provider !== undefined || model !== undefined) throw new Error("Model selectors require a model target");
+  if (target?.kind === "actor") return __call("agents.ask", {id:target.id, message:prompt});
+  if (target?.kind === "agent" || target?.kind === "webhook")
+    return __call("supervisor.ask", {kind:target.kind, id:target.id, prompt});
+  if (target?.kind === "adapter" && typeof target.ref === "string" && target.ref.trim())
+    return __toolsBase.call(target.ref, { ...target.args, prompt });
+  throw new Error("Unknown ask target");
+};
+globalThis.supervisor = __lazyNamespace([], (action) =>
+  ["watch", "inspect", "pause", "resume", "stop"].includes(action)
+    ? (args = {}) => __call("agents.supervise", { ...args, action })
+    : (args = {}) => __call("supervisor." + action, args));
+// Route through the ordinary host bridge so existing permissions, auditing and
+// agent budgets apply. The owner is fixed before dispatch, even on timeout.
+const __executionHandle = (owner, id) => {
+  if (!["omp", "residency", "supervisor"].includes(owner) || typeof id !== "string" || !id.trim())
+    throw new Error("Invalid execution receipt");
+  const hub = owner === "supervisor";
+  const route = (action, local) => hub
+    ? __call("supervisor." + action, {stepId: id})
+    : __call("agents." + local, {id});
+  return Object.freeze({
+    owner, id,
+    status: () => route("status", "status"),
+    result: () => route("result", "wait"),
+    cancel: () => route("cancel", "stop"),
+  });
+};
+globalThis.execution = Object.freeze({
+  resume: ({owner, id}) => __executionHandle(owner, id),
+  run: async ({prompt, provider = "auto", durable, ...options}) => {
+    if (!["auto", "omp", "residency", "supervisor"].includes(provider))
+      throw new Error("Unknown execution provider");
+    if (typeof prompt !== "string" || !prompt.trim()) throw new Error("Execution requires a prompt");
+    if (durable !== undefined && typeof durable !== "boolean") throw new Error("Invalid durable flag");
+    const needsHub = ["machine", "after", "stepId", "maxCost", "maxTime"].some(k => options[k] !== undefined);
+    const owner = provider === "auto" ? (needsHub ? "supervisor" : durable ? "residency" : "omp") : provider;
+    if ((needsHub && owner !== "supervisor") || (durable !== undefined && durable !== (owner !== "omp")))
+      throw new Error("Execution requirements conflict with provider");
+    if (owner === "supervisor") {
+      if (!options.stepId) throw new Error("Supervisor execution requires a stable stepId");
+      const step = await __call("supervisor.start", { ...options, prompt });
+      return __executionHandle(owner, step.stepId);
+    }
+    const agent = await __call("agents.spawn", {
+      ...options, task: prompt, runner: "omp", residency: owner === "residency" ? "durable" : "session",
+    });
+    return __executionHandle(owner, agent.id);
+  },
+});
 globalThis.judgment = __providerProxy("judgment");
 const __imagePromptArgs = (first, second) =>
   typeof first === "string" ? { prompt: first, ...(second ?? {}) } : { ...(first ?? {}) };

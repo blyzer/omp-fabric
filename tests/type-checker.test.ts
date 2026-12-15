@@ -309,3 +309,21 @@ return out;
     expect(result.errors[0]?.message).toContain("Cannot find name");
   });
 });
+
+it("keeps goal controls independent of the optional Supervisor hub", () => {
+  // The guest checker deliberately ignores missing property diagnostics (TS2339).
+  // Check the exact interface selected for each configuration independently.
+  for (const [excludeGlobals, expected] of [
+    [[], "FabricSupervisorApi"],
+    [["supervisor"], "FabricGoalControls"],
+    [["agents"], "FabricHubControls"],
+    [["agents", "supervisor"], undefined],
+  ] as const) {
+    const types = guestTypeDeclarations(false, { excludeGlobals });
+    expect(types.match(/^declare const supervisor: (\w+);/m)?.[1]).toBe(expected);
+    if (expected === "FabricGoalControls") {
+      const watch = typeCheckFabricCode('return await supervisor.watch({ goal: "verify" });', types);
+      expect(watch.errors).toEqual([]);
+    }
+  }
+});

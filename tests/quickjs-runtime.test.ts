@@ -1510,3 +1510,73 @@ describe("QuickJsRuntime guest stack remapping", () => {
     expect(result.error).toContain("omp-fabric-guest.js");
   });
 });
+
+it("routes execution by requirement and preserves ownership on resume", async () => {
+  const host = vi.fn(async (ref: string, args: Record<string,unknown>) =>
+    ref === "supervisor.start" ? {stepId:args.stepId} : {id:"agent1"});
+  const result = await new QuickJsRuntime().execute(`
+    const local = await execution.run({prompt:"local"});
+    await local.result();
+    const resident = await execution.run({prompt:"long",durable:true});
+    await resident.status();
+    const remote = await execution.run({prompt:"remote",machine:"box",stepId:"build"});
+    await execution.resume(JSON.parse(JSON.stringify(remote))).cancel();
+    return [local.owner,resident.owner,remote.owner];
+  `, host, options);
+  expect(result.error).toBeUndefined();
+  expect(result.value).toEqual(["omp","residency","supervisor"]);
+  expect(host.mock.calls.map(([ref,args]) => [ref,args])).toEqual([
+    ["agents.spawn",{task:"local",runner:"omp",residency:"session"}],
+    ["agents.wait",{id:"agent1"}],
+    ["agents.spawn",{task:"long",runner:"omp",residency:"durable"}],
+    ["agents.status",{id:"agent1"}],
+    ["supervisor.start",{prompt:"remote",machine:"box",stepId:"build"}],
+    ["supervisor.cancel",{stepId:"build"}],
+  ]);
+});
+
+it("rejects incompatible requirements and never falls back after dispatch", async () => {
+  const host = vi.fn(async () => {throw new Error("lost response");});
+  const result = await new QuickJsRuntime().execute(`
+    try {await execution.run({prompt:"x",provider:"omp",durable:true});} catch {}
+    try {await execution.run({prompt:"x",machine:"box"});} catch {}
+    await execution.run({prompt:"x",stepId:"job"});
+  `,host,options);
+  expect(result.error).toContain("lost response");
+  expect(host).toHaveBeenCalledTimes(1);
+});
+
+it("routes each consultation to its explicit owner", async () => {
+  const result = await new QuickJsRuntime().execute(`
+    return await Promise.all([
+      ask({prompt:"p", provider:"google", model:"m"}),
+      ask({prompt:"p", target:{kind:"actor", id:"a"}}),
+      ask({prompt:"p", target:{kind:"agent", id:"agt_a"}}),
+      ask({prompt:"p", target:{kind:"adapter", ref:"custom.review"}})
+    ]);
+  `, async (ref, args) => ({ref,args}), options);
+  expect(result.error).toBeUndefined();
+  expect(result.value).toMatchObject([
+    {ref:"agents.consult",args:{prompt:"p", provider:"google", model:"m"}},
+    {ref:"agents.ask",args:{message:"p",id:"a"}},
+    {ref:"supervisor.ask",args:{kind:"agent",id:"agt_a",prompt:"p"}},
+    {ref:"fabric.$call"},
+  ]);
+});
+
+it("rejects misspelled model selectors before calling the default provider", async () => {
+  const host = vi.fn(async () => null);
+  const result = await new QuickJsRuntime().execute(
+    'return await ask({prompt:"p", target:{kind:"model", provder:"google"}});', host, options,
+  );
+  expect(result.error).toContain("Unknown model selector");
+  expect(host).not.toHaveBeenCalled();
+});
+
+it("routes native supervisor controls without a hub and pins the action", async () => {
+  const result = await new QuickJsRuntime().execute(`
+    const {id} = await supervisor.watch({goal:"test"});
+    return await supervisor.pause({id,action:"stop"});
+  `, async (ref,args) => ({ref,args,id:"watch1"}), options);
+  expect(result.value).toMatchObject({ref:"agents.supervise",args:{action:"pause",id:"watch1"}});
+});

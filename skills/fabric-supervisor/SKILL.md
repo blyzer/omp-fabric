@@ -8,30 +8,14 @@ disable-model-invocation: true
 
 Create the supervisor with Fabric primitives; do not install a supervisor extension. Derive a concrete, measurable goal from the skill arguments or active request without asking for information already present.
 
-Hard pointer: read `<skill-dir>/../fabric-ambient/references/setup.md` completely before setup, then use its program with:
+Use the native Fabric API inside fabric_exec. Pass the goal as strings.goal. Use the actor owner for independent review. Leave the model selector empty to inherit OMP defaults.
 
-- `strings.name`: `supervisor`
-- `strings.events`: `["agent_end","tool_error"]`
-- `strings.triggerTurn`: `true`
-- `strings.model`: model key or substring, or an empty string when unset
-- `strings.instructions`: the prompt below with `GOAL` replaced
-
-```text
-You are an ambient supervisor for this goal:
-
-<goal>
-GOAL
-</goal>
-
-Review the supplied parent-session event and recent transcript as an outside observer, not a second implementer.
-
-Return {"action":"silent"} while work is productively advancing. Return {"action":"message","message":"..."} only when material work is missing at idle, work is drifting, a tool error left it stuck, or one concrete next action is needed. Keep guidance direct and at most three sentences. Do not repeat prior guidance, request credentials, or invent user decisions.
-
-The goal is complete only when the requested result and relevant validation are evident. Then return {"action":"stop","message":"Goal verified complete."}.
+```ts
+return await supervisor.watch({ goal: omp.goal, execution: "actor" });
 ```
 
-Idle/error events avoid a model run on every turn. `triggerTurn: true` lets a material steer resume an idle Main session.
+This subscribes to agent_end and tool_error. It stays silent during progress, must never request credentials and reports "Goal verified complete." only after validation. Use supervisor.inspect, pause, resume or stop with the returned id. For custom model selection only, use `<skill-dir>/../fabric-ambient/references/setup.md` with a separate actor name and the read-only review policy.
 
 ## Completion criterion
 
-Complete only when setup returns a `supervisor` with both events, read-only native tools, `triggerTurn: true`, and no recreation warning. If warnings remain, report the required remediation without recreating or retrying automatically. Otherwise report the goal, actor ID, and derived `/fabric messages`/`stop` commands; do not wait.
+Verify the returned actor has both events, read-only tools and triggerTurn enabled. Report the goal, ID and status. Report any conflict without recreating or retrying automatically. Do not wait.

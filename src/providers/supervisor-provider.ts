@@ -45,6 +45,13 @@ const resultSchema = Type.Object({
 
 const STATES: SupervisorStepState[] = ["pending", "launched", "settled", "failed", "indeterminate"];
 
+const peer = {
+  kind: Type.Union([Type.Literal("agent"), Type.Literal("webhook")]),
+  id: Type.String({ minLength: 1 }),
+};
+const askSchema = Type.Object({ ...peer, prompt: Type.String({ minLength: 1 }) }, { additionalProperties: false });
+const answerSchema = Type.Object({ ...peer, requestId: Type.String({ minLength: 1 }) }, { additionalProperties: false });
+
 const listSchema = Type.Object({
   state: Type.Optional(Type.Union(STATES.map((state) => Type.Literal(state)))),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })),
@@ -86,6 +93,8 @@ const descriptors: FabricActionDescriptor[] = [
     inputSchema: jsonSchema(listSchema),
     risk: "read",
   },
+  { name: "ask", description: "Ask an opted-in registered agent or configured Grok webhook.", inputSchema: jsonSchema(askSchema), risk: "agent" },
+  { name: "answer", description: "Read one retained consultation by request ID.", inputSchema: jsonSchema(answerSchema), risk: "network" },
 ];
 
 const schemasByAction: Record<string, { toJsonSchema(): unknown }> = {
@@ -93,7 +102,7 @@ const schemasByAction: Record<string, { toJsonSchema(): unknown }> = {
   status: stepSchema,
   result: resultSchema,
   cancel: stepSchema,
-  list: listSchema,
+  list: listSchema, ask: askSchema, answer: answerSchema,
 };
 
 const checked = <T>(action: string, args: Record<string, unknown>): T => {
@@ -145,6 +154,9 @@ export class SupervisorProvider implements FabricProvider {
     context: FabricInvocationContext,
   ): Promise<unknown> {
     switch (actionName) {
+      case "ask":
+      case "answer":
+        return this.steps.consult(checked(actionName, args), context.signal);
       case "start": {
         const input = checked<SupervisorStartInput>("start", args);
         const step = await this.steps.start(input, context.signal);

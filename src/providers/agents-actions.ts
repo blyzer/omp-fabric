@@ -260,6 +260,36 @@ export const AGENTS_ACTION_DESCRIPTORS: FabricActionDescriptor[] = [
     risk: "agent",
   },
   {
+    name: "supervise",
+    description: "Watch a goal via OMP session modes or a coalescing Fabric actor. Inspect, pause, resume or stop by returned id.",
+    risk: "agent",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["watch", "inspect", "pause", "resume", "stop"] },
+        execution: { type: "string", enum: ["auto", "omp", "actor"] },
+        goal: { type: "string", minLength: 1, maxLength: 8192 },
+        id: { type: "string", minLength: 1 },
+      },
+      required: ["action"], additionalProperties: false,
+    },
+  },
+  {
+    name: "consult",
+    description: "Ask one configured OMP model using only the supplied prompt, without tools, transcript or a new agent.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", minLength: 1, maxLength: 65536 },
+        provider: { type: "string", minLength: 1 },
+        model: { type: "string", minLength: 1 },
+      },
+      required: ["prompt"],
+      additionalProperties: false,
+    },
+    risk: "network",
+  },
+  {
     name: "models",
     description:
       "List models exposed by the selected runner. Claude models are enumerated from the installed Claude Code runtime, not hard-coded.",

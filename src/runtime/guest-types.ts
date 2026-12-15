@@ -660,6 +660,21 @@ interface FabricActorMessage {
 }
 // agentId/agent_id spellings repair to id during agent arg normalization.
 type FabricAgentTargetArgs = { id: string; agentId?: string; agent_id?: string };
+interface FabricConsultation {
+  text: string;
+  provider: string;
+  model: string;
+  usage: unknown;
+  stopReason: string;
+}
+interface FabricModelQuestion { prompt: string; provider?: string; model?: string }
+interface FabricPeerQuestion { kind: "agent" | "webhook"; id: string }
+interface FabricPeerReply { id: string; requestId: string; status: string; text?: string; error?: string; truncated?: boolean }
+declare function ask(input: FabricModelQuestion | { prompt: string; target: {kind:"model"; provider?: string; model?: string} }): Promise<FabricConsultation>;
+declare function ask(input: {prompt:string; target:{kind:"actor"; id:string}}): Promise<FabricActorMessage>;
+declare function ask(input: {prompt:string; target:FabricPeerQuestion}): Promise<FabricPeerReply>;
+declare function ask(input: {prompt:string; target:{kind:"adapter"; ref:string; args?:Record<string,unknown>}}): Promise<unknown>;
+
 interface FabricAgentsApi {
   run(args: FabricAgentRequest): Promise<FabricAgentResult>;
   handoff(args: FabricHandoffRequest): Promise<FabricHandoffResult>;
@@ -1258,8 +1273,23 @@ interface FabricSupervisorStep {
   updatedAt: number;
   settledAt?: number;
 }
-/** Durable steps on an omp-supervisor hub; available when supervisor.enabled and the mesh are on. */
-interface FabricSupervisorApi {
+interface FabricGoalWatch {
+  id: string;
+  owner: "omp" | "actor";
+  status: "active" | "paused" | "stopped";
+  actor?: FabricActorInfo;
+}
+/** Goal controls use agents. Hub actions require supervisor.enabled and mesh. */
+interface FabricGoalControls {
+  watch(args: { goal: string; execution?: "auto" | "omp" | "actor" }): Promise<FabricGoalWatch>;
+  inspect(args: { id: string }): Promise<FabricGoalWatch>;
+  pause(args: { id: string }): Promise<FabricGoalWatch>;
+  resume(args: { id: string }): Promise<FabricGoalWatch>;
+  stop(args: { id: string }): Promise<FabricGoalWatch>;
+}
+interface FabricHubControls {
+  ask(args: FabricPeerQuestion & {prompt:string}): Promise<FabricPeerReply>;
+  answer(args: FabricPeerQuestion & {requestId:string}): Promise<FabricPeerReply>;
   /** Idempotent: the same stepId and request resumes the step instead of launching again. */
   start(args: {
     stepId: string;
@@ -1602,7 +1632,33 @@ declare const schema: FabricSchemaApi;
 declare const components: FabricComponentsApi;
 declare const compact: FabricCompactApi;
 declare const codemap: FabricCodemapApi;
+interface FabricSupervisorApi extends FabricGoalControls, FabricHubControls {}
 declare const supervisor: FabricSupervisorApi;
+type FabricExecutionOwner = "omp" | "residency" | "supervisor";
+interface FabricExecutionReceipt { owner: FabricExecutionOwner; id: string }
+interface FabricExecutionHandle extends FabricExecutionReceipt {
+  status(): ReturnType<FabricAgentsApi["status"]> | ReturnType<FabricSupervisorApi["status"]>;
+  result(): ReturnType<FabricAgentsApi["wait"]> | ReturnType<FabricSupervisorApi["result"]>;
+  cancel(): ReturnType<FabricAgentsApi["stop"]> | ReturnType<FabricSupervisorApi["cancel"]>;
+}
+interface FabricExecutionApi {
+  run(args: {
+    prompt: string;
+    provider?: "auto" | FabricExecutionOwner;
+    durable?: boolean;
+    stepId?: string;
+    machine?: string;
+    after?: string;
+    model?: string;
+    thinking?: FabricThinking;
+    cwd?: string;
+    tools?: string[];
+    maxCost?: number;
+    maxTime?: string;
+  }): Promise<FabricExecutionHandle>;
+  resume(receipt: FabricExecutionReceipt): FabricExecutionHandle;
+}
+declare const execution: FabricExecutionApi;
 declare const judgment: FabricJudgmentApi;
 declare const image: FabricImageApi;
 declare const judge: FabricJudgeApi;
@@ -1750,10 +1806,22 @@ export const guestTypeDeclarations = (
         (declarations, declaration) => declarations.replace(declaration, ""),
         GUEST_TYPE_DECLARATIONS,
       );
-  let result = (options.excludeGlobals ?? []).reduce(
-    (declarations, name) => declarations.replace(globalDeclarationLine(name), ""),
+  // The supervisor guest namespace combines two independently gated providers.
+  const excluded = options.excludeGlobals ?? [];
+  const goals = !excluded.includes("agents");
+  const hub = !excluded.includes("supervisor");
+  let result = excluded.reduce(
+    (declarations, name) => {
+      if (name === "supervisor" && goals) {
+        return declarations.replace(globalDeclarationLine(name), "declare const supervisor: FabricGoalControls;\n");
+      }
+      return declarations.replace(globalDeclarationLine(name), "");
+    },
     base,
   );
+  if (!goals && hub) {
+    result = result.replace(globalDeclarationLine("supervisor"), "declare const supervisor: FabricHubControls;\n");
+  }
   if (fullCodeMode && options.coreOverrides && result.includes(OMP_LOOSE_DECLARATION)) {
     result = result.replace(
       OMP_LOOSE_DECLARATION,

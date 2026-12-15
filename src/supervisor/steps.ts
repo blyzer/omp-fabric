@@ -130,12 +130,42 @@ export class SupervisorSteps {
     return asRecord(this.#store.get(stepKey(checkedStepId(stepId))));
   }
 
+  async consult(
+    input: { kind: "agent" | "webhook"; id: string } & ({ prompt: string } | { requestId: string }),
+    signal?: AbortSignal,
+  ) {
+    const { id, kind } = input;
+    if (!id.startsWith(kind === "agent" ? "agt_" : "grok-")) throw new Error("Expected an exact Supervisor peer ID");
+    const from = this.#identity.id;
+    const sending = "prompt" in input;
+    const response = sending
+      ? await this.#client.call("prompt", {
+          agent_id: id, text: input.prompt, mode: kind === "agent" ? "ask" : "aside",
+          wait_for: "ack", wait_seconds: 10, from, sender_session_id: this.#identity.sessionId,
+          source: { kind: "agent", from, route: "supervisor" },
+        }, signal)
+      : await this.#client.call("agent", { agent_id: id, request_id: input.requestId }, signal);
+    const row = (sending ? response : response.request) as Record<string, unknown> | undefined;
+    const requestId = row?.request_id ?? row?.delivery_id ?? row?.id;
+    if (!row || typeof requestId !== "string" || !requestId || typeof row.status !== "string" ||
+        (!sending && requestId !== input.requestId)) throw new Error("Missing or mismatched Supervisor consultation");
+    const text = row.answer ?? row.result;
+    return {
+      id, requestId, status: row.status,
+      ...((row.status === "answered" || row.status === "acked") && typeof text === "string" && text ? { text } : {}),
+      ...(typeof row.error === "string" ? { error: row.error } : {}),
+      ...(row.truncated === true ? { truncated: true } : {}),
+    };
+  }
+
   list(limit = 100, state?: SupervisorStepState): SupervisorStepRecord[] {
     return this.#store
-      .list(SUPERVISOR_STEP_PREFIX, limit)
+      .scan(SUPERVISOR_STEP_PREFIX)
       .map(asRecord)
       .filter((record): record is SupervisorStepRecord => record !== undefined)
-      .filter((record) => state === undefined || record.state === state);
+      .filter((record) => state === undefined || record.state === state)
+      .slice(0, Math.max(1, Math.min(Math.floor(limit), this.#store.maxReadEvents)))
+      .map((record) => structuredClone(record));
   }
 
   /** Starts a step, or resumes one whose launch was never confirmed. */
@@ -156,7 +186,7 @@ export class SupervisorSteps {
           `Step ${stepId} is indeterminate: the Supervisor restarted mid-launch, so a job may or may not exist. Inspect Supervisor jobs, then use a new stepId.`,
         );
       }
-      if (existing.state === "launched" || existing.state === "settled") return existing;
+      if (existing.state === "launched" || existing.state === "settled" || existing.scheduleId !== undefined) return existing;
       return this.#launch(existing, entry!.version, signal);
     }
     const now = Date.now();
@@ -182,7 +212,7 @@ export class SupervisorSteps {
   async refresh(stepId: string, signal?: AbortSignal): Promise<SupervisorStepRecord> {
     const { record, version } = this.#required(stepId);
     if (record.state === "pending" || record.state === "indeterminate") return record;
-    if (record.state === "failed" && record.jobId === undefined) return record;
+    if ((record.state === "failed" || record.state === "settled") && record.jobId === undefined) return record;
     let next = record;
     if (record.kind === "schedule" && record.jobId === undefined) {
       // The same key and arguments replay the stored schedule: the hub
@@ -193,7 +223,8 @@ export class SupervisorSteps {
       next = {
         ...record,
         ...(childJobId ? { jobId: childJobId } : {}),
-        ...(scheduleStatus === "failed" || scheduleStatus === "canceled"
+        ...(scheduleStatus === "canceled" ? { state: "settled" as const, jobStatus: "canceled", settledAt: Date.now() } : {}),
+        ...(scheduleStatus === "failed"
           ? { state: "failed" as const, error: stringField(receipt.error) ?? `schedule ${scheduleStatus}` }
           : {}),
       };
@@ -237,8 +268,9 @@ export class SupervisorSteps {
       const current = this.#required(stepId);
       const step = await this.#save(current.record, current.version, {
         ...current.record,
-        state: "failed",
-        error: "schedule canceled",
+        state: "settled",
+        jobStatus: "canceled",
+        settledAt: Date.now(),
       });
       return { step, response };
     } else {
@@ -261,11 +293,17 @@ export class SupervisorSteps {
   async settleFromCallback(jobId: string, status: string, signal?: AbortSignal): Promise<string[]> {
     const linked = this.#scan().filter((record) => record.jobId === jobId);
     if (linked.length === 0) {
+      let unresolved = false;
       for (const record of this.#scan()) {
+        if (record.state === "pending" && record.request.notify_on_completion === true) unresolved = true;
         if (record.kind !== "schedule" || record.state !== "launched" || record.jobId !== undefined) continue;
-        const refreshed = await this.refresh(record.stepId, signal).catch(() => undefined);
+        const refreshed = await this.refresh(record.stepId, signal).catch(() => {
+          unresolved = true;
+          return undefined;
+        });
         if (refreshed?.jobId === jobId) linked.push(refreshed);
       }
+      if (!linked.length && unresolved) throw new Error("Cannot yet reconcile Supervisor callback");
     }
     const settled: string[] = [];
     for (const record of linked) {
@@ -392,6 +430,7 @@ export class SupervisorSteps {
     if (record.kind === "run" && !jobId) {
       throw new Error(`Supervisor run returned no job id for step ${record.stepId}`);
     }
+    if (record.kind === "schedule" && !scheduleId) throw new Error("Supervisor returned no schedule id");
     const saved = await this.#save(record, version, next);
     if (saved.request.notify_on_completion === true) {
       try {
