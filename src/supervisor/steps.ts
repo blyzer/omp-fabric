@@ -203,7 +203,10 @@ export class SupervisorSteps {
       createdAt: now,
       updatedAt: now,
     };
-    const created = await this.#store.put({ key, value: record, identity: this.#identity, ifVersion: 0 });
+    const created = await this.#store.put({
+      key, value: record, identity: this.#identity, ifVersion: 0,
+      ifAbsentKey: "execution/steps/" + stepId,
+    });
     await this.#publish("step.pending", record);
     return this.#launch(record, created.version, signal);
   }

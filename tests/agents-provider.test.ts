@@ -2540,3 +2540,18 @@ it("cancels a local dependency wait without reserving or launching the dependent
   expect(agents.list()).toHaveLength(1);
   await agents.stop(first.id);
 });
+
+it("rejects a local step if the hub claims its ID during the dependency wait", async () => {
+  const { provider, mesh, agents, identity } = setup();
+  const parent = await provider.invoke("spawn", { task: "parent" }, context) as { id: string };
+  const wait = agents.wait.bind(agents);
+  vi.spyOn(agents, "wait").mockImplementationOnce(async id => {
+    await mesh.put({ key: "supervisor/steps/child", value: { state: "pending" }, identity, ifVersion: 0 });
+    return wait(id);
+  });
+  await expect(provider.invoke("spawn", {
+    task: "child", stepId: "child", after: parent.id,
+  }, context)).rejects.toThrow(/supervisor\/steps\/child/);
+  expect(agents.list()).toHaveLength(1);
+  expect(mesh.get("execution/steps/child")).toBeUndefined();
+});

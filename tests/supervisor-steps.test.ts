@@ -579,3 +579,27 @@ it("uses the existing webhook request format only for exact Grok IDs", async () 
   });
   expect(hub.calls[0]).toMatchObject({ tool: "prompt", args: { mode: "aside", agent_id: "grok-review" } });
 });
+
+it("rejects hub dispatch when a local launch owns the step ID", async () => {
+  const { store, steps, hub } = setup();
+  await store.put({ key: "execution/steps/review", identity, value: { state: "reserved" } });
+  await expect(steps.start({ stepId: "review", prompt: "review" })).rejects.toThrow(/execution\/steps\/review/);
+  expect(hub.calls).toHaveLength(0);
+});
+
+it("allows only one owner when local and hub claims race across mesh clients", async () => {
+  const { store, steps, hub } = setup();
+  const local = new MeshStore(store.root, 64 * 1024, 100);
+  const claims = await Promise.allSettled([
+    steps.start({ stepId: "race", prompt: "review" }),
+    local.put({
+      key: "execution/steps/race", identity, value: { state: "reserved" },
+      ifVersion: 0, ifAbsentKey: "supervisor/steps/race",
+    }),
+  ]);
+  expect(claims.filter(c => c.status === "fulfilled")).toHaveLength(1);
+  const hubWon = claims[0].status === "fulfilled";
+  expect(hub.launches).toBe(hubWon ? 1 : 0);
+  expect(Boolean(store.get("execution/steps/race"))).toBe(!hubWon);
+  expect(Boolean(store.get("supervisor/steps/race"))).toBe(hubWon);
+});

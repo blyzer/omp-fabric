@@ -70,7 +70,8 @@ export async function localStep(provider: AgentsProvider, args: Record<string, u
   if (request.residency === "durable" && !provider.residency)
     throw new Error("Durable residency requires a trusted project with Fabric mesh persistence enabled");
   if (step === after) throw new Error("A local step cannot depend on itself");
-  if (mesh.get("supervisor/steps/" + step))
+  const hubKey = "supervisor/steps/" + step;
+  if (mesh.get(hubKey))
     throw new Error("Existing Supervisor step. Pin provider to supervisor to resume it.");
   const fingerprint = stableJsonHash({ request, after });
   const existing = lookup(mesh, step);
@@ -82,7 +83,7 @@ export async function localStep(provider: AgentsProvider, args: Record<string, u
   const value: Entry = { format: 1, fingerprint, state: "reserved", owner: request.residency ?? "session" };
   let version: number;
   try {
-    ({ version } = await mesh.put({ key, identity, value, ifVersion: 0 }));
+    ({ version } = await mesh.put({ key, identity, value, ifVersion: 0, ifAbsentKey: hubKey }));
   } catch (error) {
     const winner = lookup(mesh, step);
     if (!winner) throw error;
