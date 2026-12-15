@@ -4,7 +4,7 @@ import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ActorManager } from "../src/actors/manager.js";
 import { AgentManager } from "../src/agents/manager.js";
 import { DEFAULT_FABRIC_CONFIG } from "../src/config.js";
@@ -1004,6 +1004,56 @@ it.skipIf(!hasResidentHost || !hasHostModel || process.platform === "win32")(
   });
 
 describe("resident dependency recovery", () => {
+  it("waits for host startup before sending a queued cancellation", async () => {
+    const state = await rootHarness("cancel-reconnect");
+    const client = new ResidencyClient({ ...state, hostPath });
+    const startup = vi.spyOn(client, "ensureHost").mockRejectedValue(new Error("startup failed"));
+    try {
+      await expect(client.cancelPending("a".repeat(32))).rejects.toThrow("startup failed");
+      expect(startup).toHaveBeenCalledOnce();
+    } finally {
+      startup.mockRestore();
+      await client.close();
+      await state.participants.close();
+    }
+  });
+
+  it("settles a rejected launch and blocks its descendants before transport starts", async () => {
+    const { ResidentDependencies } = await import("../src/residency/dependencies.js");
+    const state = await rootHarness("queue-rejected");
+    const root = state.config.residencyRoot;
+    const parent = "a".repeat(32);
+    const child = "b".repeat(32);
+    const next = "c".repeat(32);
+    const manager = new AgentManager(repo, { ...state.config.agents, enabled: false },
+      { workerPath: fakeWorker, runRoot: path.join(root, "runs") });
+    const launch = vi.fn(manager.spawn.bind(manager));
+    const notify = vi.fn();
+    const queue = new ResidentDependencies(state.config, manager,
+      (request, id, signal) => launch(request, signal, id), notify);
+    const client = new ResidencyClient({ ...state, hostPath });
+    try {
+      fs.mkdirSync(path.join(root, "agents"), { recursive: true });
+      fs.writeFileSync(path.join(root, "agents", parent + ".json"), "{}");
+      fs.mkdirSync(path.join(root, "runs", parent), { recursive: true });
+      fs.writeFileSync(path.join(root, "runs", parent, "status.json"),
+        JSON.stringify({ id: parent, status: "completed" }));
+      queue.enqueue({ task: "first" }, child, parent, 0);
+      queue.enqueue({ task: "second" }, next, child, 0);
+      await waitFor(() => !queue.active);
+      expect(launch).toHaveBeenCalledOnce();
+      expect(client.statusAgent(child)).toMatchObject({ status: "failed", error: expect.stringContaining("disabled") });
+      expect(client.statusAgent(next).status).toBe("failed");
+      expect(notify.mock.calls).toEqual([[child, "failed"], [next, "failed"]]);
+      expect(fs.readdirSync(path.join(root, "pending"))).toEqual([]);
+    } finally {
+      await queue.close();
+      await client.close();
+      await manager.close();
+      await state.participants.close();
+    }
+  });
+
   it("resumes queued work after restart and never repeats an uncertain launch", async () => {
     const { ResidentDependencies } = await import("../src/residency/dependencies.js");
     const state = await rootHarness("queue-recovery");

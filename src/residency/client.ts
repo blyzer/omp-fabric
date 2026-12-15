@@ -161,7 +161,14 @@ export class ResidencyClient {
     }
   }
 
+  #starting: Promise<ResidentHostOwner> | undefined;
+
   async ensureHost(): Promise<ResidentHostOwner> {
+    if (this.#closed) throw new Error("Fabric residency client is closed");
+    return this.#starting ??= this.#startHost().finally(() => { this.#starting = undefined; });
+  }
+
+  async #startHost(): Promise<ResidentHostOwner> {
     if (this.#closed) throw new Error("Fabric residency client is closed");
     this.#refreshOmpModels();
     atomicWrite(this.#configPath, this.options.config);
@@ -248,6 +255,7 @@ export class ResidencyClient {
   }
 
   async cancelPending(id: string) {
+    if (!this.#liveOwner()) await this.ensureHost();
     await this.#command({
       format: RESIDENT_HOST_FORMAT, operation: "cancelPending", id,
       requestId: randomUUID(), rootId: this.options.config.rootId, createdAt: Date.now(),

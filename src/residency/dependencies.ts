@@ -198,7 +198,19 @@ export class ResidentDependencies {
     if (status !== "completed") throw new Error("Dependency " + after + " did not complete successfully: " + (status ?? "unknown"));
     row.phase = "dispatching";
     writeJsonAtomic(this.#file(id), row);
-    const handle = await this.launch(request, id, signal);
+    let handle: AgentHandleInfo;
+    try {
+      handle = await this.launch(request, id, signal);
+    } catch (error) {
+      // AgentManager writes task.txt before starting any transport. Only a
+      // rejection from this live attempt can prove that dispatch never began.
+      if (!this.agents.runDirectory(id) && !fs.existsSync(path.join(this.#run(id), "task.txt")) &&
+          !fs.existsSync(path.join(this.#run(id), "status.json"))) {
+        this.#finish(item, signal.aborted ? "stopped" : "failed", String(error));
+        return;
+      }
+      throw error;
+    }
     if (item.foreground) this.agents.markForeground(handle.id);
     fs.unlinkSync(this.#file(id));
   }
