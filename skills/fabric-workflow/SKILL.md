@@ -14,6 +14,7 @@ Core surfaces:
 
 - `agent(prompt, { label, tools?, schema?, ... })` for a bounded worker; label every call.
 - `parallel(thunks, { concurrency })` for fan-out; pass functions, not promises.
+- Use `execution.run({prompt, requires: [review, build]})` to check successful receipts across owners before dispatch. Pending jobs block the call immediately. Use `after` for local waiting or resident scheduling.
 - `pipeline(items, ...stages)` for sequential stages per item with cross-item concurrency.
 - `workflow.configure`, `phase`, `workflow.item`, `workflow.event`, and `workflow.log` for dashboard progress.
 - `workflow.budget` plus top-level `agentBudget`/`tokenBudget` for bounded runs.
