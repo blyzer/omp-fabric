@@ -933,6 +933,11 @@ export class AgentManager {
     managed.background = true;
   }
 
+  currentHandle(id: string): AgentHandleInfo {
+    const managed = this.#requireRun(id);
+    return this.#handleInfo(managed, this.status(id).status);
+  }
+
   status(id: string): AgentRunRecord | AgentHandleInfo {
     const managed = this.#requireRun(id);
     const record = managed.settled

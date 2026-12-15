@@ -734,6 +734,7 @@ describe.skipIf(!hasResidentHost || !hasHostModel || process.platform === "win32
       mainAgent: state.mainAgent,
       hostPath,
     });
+    await expect(reconnect.dependencyStatus(handle.id)).resolves.toBe("completed");
     const result = await reconnect.waitAgent(handle.id);
     expect(result).toMatchObject({
       id: handle.id,
@@ -947,4 +948,36 @@ describe.skipIf(!hasResidentHost || !hasHostModel || process.platform === "win32
       await new Promise<void>((resolve) => hub.close(() => resolve()));
     }
   });
+});
+
+it("observes resident dependency completion across atomic replacements and aborts cleanly", async () => {
+  const state = await rootHarness("resident-dependency");
+  const client = new ResidencyClient({
+    config: state.config, mesh: state.mesh, participants: state.participants, mainAgent: state.mainAgent, hostPath,
+  });
+  const id = "a".repeat(32);
+  const root = state.config.residencyRoot;
+  const runDirectory = path.join(root, "runs", id);
+  fs.mkdirSync(runDirectory, { recursive: true });
+  fs.mkdirSync(path.join(root, "agents"), { recursive: true });
+  const handle = { id, status: "running", name: "fixture", runner: "omp", transport: "process", cwd: state.root };
+  fs.writeFileSync(path.join(root, "agents", id + ".json"), JSON.stringify({
+    format: RESIDENT_HOST_FORMAT, rootId: state.config.rootId, id, runDirectory, handle,
+  }));
+  const controller = new AbortController();
+  try {
+    const cancelled = client.dependencyStatus(id, controller.signal);
+    controller.abort();
+    await expect(cancelled).rejects.toThrow(/aborted/);
+    const waiting = client.dependencyStatus(id);
+    await delay(10); // Let the foreground transition finish before the atomic replacement.
+    const tmp = path.join(runDirectory, "tmp");
+    fs.writeFileSync(tmp, JSON.stringify({ ...handle, status: "completed" }));
+    fs.renameSync(tmp, path.join(runDirectory, "status.json"));
+    await expect(waiting).resolves.toBe("completed");
+    expect(client.currentHandle(id).status).toBe("completed");
+  } finally {
+    await client.close();
+    await state.participants.close();
+  }
 });

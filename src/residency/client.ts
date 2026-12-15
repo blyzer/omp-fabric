@@ -247,6 +247,12 @@ export class ResidencyClient {
     return AGENT_ID_PATTERN.test(id) && fs.existsSync(this.#metadataPath(id));
   }
 
+  currentHandle(id: string): AgentHandleInfo {
+    const metadata = this.#metadata(id);
+    if (!metadata) throw new Error("Unknown durable Fabric agent: " + id);
+    return { ...metadata.handle, status: this.statusAgent(id).status };
+  }
+
   statusAgent(id: string): AgentRunRecord | AgentHandleInfo {
     const metadata = this.#metadata(id);
     if (!metadata) throw new Error(`Unknown durable Fabric agent: ${id}`);
@@ -280,7 +286,38 @@ export class ResidencyClient {
       });
   }
 
-  async waitAgent(id: string, signal?: AbortSignal): Promise<AgentRunResult> {
+  // Observe atomic replacements without polling. Like waitAgent, consume the
+  // completion here instead of triggering a second model turn in Main.
+  async dependencyStatus(id: string, signal?: AbortSignal): Promise<string> {
+    const metadata = this.#metadata(id);
+    if (!metadata) throw new Error("Unknown resident dependency " + id);
+    const current = this.statusAgent(id).status;
+    if (terminal(current)) return current;
+    await this.#foreground(id, signal);
+    return new Promise((resolve, reject) => {
+      const watcher = fs.watch(metadata.runDirectory, (_, file) => {
+        if (!file || file === "status.json") check();
+      });
+      const close = () => {
+        watcher.close();
+        signal?.removeEventListener("abort", abort);
+      };
+      const fail = (error: unknown) => { close(); reject(error); };
+      const abort = () => fail(new Error("Resident dependency wait aborted"));
+      const check = () => {
+        try {
+          const status = this.statusAgent(id).status;
+          if (terminal(status)) { close(); resolve(status); }
+        } catch (error) { fail(error); }
+      };
+      watcher.on("error", fail);
+      signal?.addEventListener("abort", abort, { once: true });
+      if (signal?.aborted) abort();
+      else check(); // close the read/subscribe race
+    });
+  }
+
+  async #foreground(id: string, signal?: AbortSignal): Promise<void> {
     if (this.#liveOwner()) {
       await this.#command({
         format: RESIDENT_HOST_FORMAT,
@@ -291,6 +328,10 @@ export class ResidencyClient {
         createdAt: Date.now(),
       }, signal).catch(() => undefined);
     }
+  }
+
+  async waitAgent(id: string, signal?: AbortSignal): Promise<AgentRunResult> {
+    await this.#foreground(id, signal);
     while (true) {
       if (signal?.aborted) throw new Error(`Waiting for durable Fabric agent ${id} was aborted`);
       const status = this.statusAgent(id);

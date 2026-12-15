@@ -1580,3 +1580,30 @@ it("routes native supervisor controls without a hub and pins the action", async 
   `, async (ref,args) => ({ref,args,id:"watch1"}), options);
   expect(result.value).toMatchObject({ref:"agents.supervise",args:{action:"pause",id:"watch1"}});
 });
+
+it("routes local keys, deadlines and dependencies without a Supervisor hub", async () => {
+  const host = vi.fn(async (ref: string, args: Record<string, unknown>) =>
+    ref === "supervisor.start" ? {stepId:args.stepId} : {id:"a"});
+  const result = await new QuickJsRuntime().execute(`
+    const first = await execution.run({stepId:"one",prompt:"review",durable:true,timeoutMs:3000});
+    await execution.run({stepId:"two",prompt:"verify",after:first.id,maxTime:"2m"});
+    await execution.run({provider:"supervisor",stepId:"three",after:"remote",prompt:"ship",timeoutMs:2000});
+    return first.owner;
+  `, host, options);
+  expect(result.value).toBe("residency");
+  expect(host.mock.calls.map(([ref,args]) => [ref,args])).toEqual([
+    ["agents.spawn",{stepId:"one",task:"review",residency:"durable",runner:"omp",timeoutMs:3000}],
+    ["agents.spawn",{stepId:"two",after:"a",task:"verify",residency:"session",runner:"omp",timeoutMs:120000}],
+    ["supervisor.start",{stepId:"three",after:"remote",prompt:"ship",maxTime:"2000ms"}],
+  ]);
+});
+
+it("rejects invalid execution deadlines before dispatch", async () => {
+  const host = vi.fn(async () => null);
+  for (const args of [{timeoutMs:0},{timeoutMs:1234,maxTime:"1s"},{maxTime:"25h"},{maxTime:"bogus"}]) {
+    const result = await new QuickJsRuntime().execute(
+      'return await execution.run(' + JSON.stringify({prompt:"test",...args}) + ');', host, options);
+    expect(result.error).toBeTruthy();
+  }
+  expect(host).not.toHaveBeenCalled();
+});

@@ -100,7 +100,11 @@ const actorInvocationProperties = {
 
 const spawnSchema = {
   ...runSchema,
-  properties: { ...runProperties, residency: residencySchema },
+  properties: {
+    ...runProperties, residency: residencySchema,
+    stepId: { type: "string", description: "Project-unique local launch key. Replays return the original handle." },
+    after: { type: "string", description: "Wait for successful completion of a local step or agent ID before launch." },
+  },
 };
 
 const handoffSchema = {

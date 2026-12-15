@@ -92,7 +92,9 @@ const setup = (
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "omp-fabric-agents-provider-"));
   roots.push(root);
   const mesh = new MeshStore(path.join(root, "mesh"), 64 * 1024, 100);
+  const backgroundComplete = vi.fn();
   const agents = new AgentManager(process.cwd(), DEFAULT_FABRIC_CONFIG.agents, {
+    onBackgroundComplete: backgroundComplete,
     workerPath: path.resolve("tests/fixtures/fake-worker.mjs"),
     claudeBinary: path.resolve("tests/fixtures/fake-claude.mjs"),
     vedaBinary: path.resolve("tests/fixtures/fake-veda.mjs"),
@@ -209,6 +211,7 @@ const setup = (
     agents,
     globalActors,
     provider,
+    backgroundComplete,
     mainDeliveries,
   };
 };
@@ -2484,4 +2487,56 @@ describe("native supervision", () => {
     await expect(run("watch",input)).rejects.toThrow(/busy/);
     expect(create).not.toHaveBeenCalled();
   });
+});
+
+describe("local execution ledger", () => {
+  it("claims once across concurrent calls and waits for success before launching", async () => {
+    const {provider, agents, mesh, backgroundComplete} = setup();
+    const start = (stepId:string, task:string, after?:string) =>
+      provider.invoke("spawn",{stepId,task,runner:"omp",after},context) as Promise<{id:string}>;
+    const calls = await Promise.allSettled([start("review","unique prompt"),start("review","unique prompt")]);
+    expect(calls.some(c=>c.status==="fulfilled")).toBe(true);
+    const first = await start("review","unique prompt");
+    expect(agents.list()).toHaveLength(1);
+    expect(mesh.get("execution/steps/review")?.version).toBe(2);
+    expect(JSON.stringify(mesh.get("execution/steps/review"))).not.toContain("unique prompt");
+    await expect(start("review","changed")).rejects.toThrow(/Different request/);
+    const second = await start("verify","verify",first.id);
+    expect(agents.status(first.id).status).toBe("completed");
+    expect(await start("verify","verify",first.id)).toMatchObject({id:second.id});
+    const third = await start("report","report","verify");
+    expect(agents.status(second.id).status).toBe("completed");
+    expect((await agents.wait(third.id)).status).toBe("completed");
+    expect(backgroundComplete).not.toHaveBeenCalled();
+  });
+  it("blocks failed, unknown and circular dependencies without reserving a child", async () => {
+    const {provider,agents,mesh} = setup();
+    await provider.invoke("spawn",{stepId:"bad",task:"FAIL_DIRECTIVE"},context);
+    for (const after of ["bad","unknown","child"]) {
+      await expect(provider.invoke("spawn",{stepId:"child",task:"child",after},context)).rejects.toThrow();
+    }
+    expect(agents.list()).toHaveLength(1);
+    expect(mesh.get("execution/steps/child")).toBeUndefined();
+  });
+  it("does not retry a launch whose acknowledgement was lost", async () => {
+    const {provider,agents} = setup();
+    const spy = vi.spyOn(agents,"spawn").mockRejectedValueOnce(new Error("lost reply"));
+    const start = () => provider.invoke("spawn",{stepId:"lost",task:"one"},context);
+    await expect(start()).rejects.toThrow(/lost reply/);
+    await expect(start()).rejects.toThrow(/unconfirmed/);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+});
+
+it("cancels a local dependency wait without reserving or launching the dependent step", async () => {
+  const { provider, mesh, agents } = setup();
+  const first = await provider.invoke("spawn", { task: "HANG" }, context) as { id: string };
+  const controller = new AbortController();
+  const waiting = provider.invoke("spawn", { stepId: "blocked", task: "child", after: first.id },
+    { ...context, signal: controller.signal });
+  controller.abort();
+  await expect(waiting).rejects.toThrow(/abort/i);
+  expect(mesh.get("execution/steps/blocked")).toBeUndefined();
+  expect(agents.list()).toHaveLength(1);
+  await agents.stop(first.id);
 });
