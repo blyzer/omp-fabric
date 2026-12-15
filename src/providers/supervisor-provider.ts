@@ -26,6 +26,7 @@ const startSchema = Type.Object({
     pattern: "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$",
     description: "Run after this earlier step's job ends (a Supervisor schedule); inherits its machine, tools and maxCost",
   })),
+  steerable: Type.Optional(Type.Boolean({ description: "Use an OMP RPC worker for steering and eligible session-preserving quota recovery" })),
   machine: Type.Optional(Type.String({ maxLength: 256, description: "Supervisor machine id (see the hub's machines); omitted uses its default" })),
   model: Type.Optional(Type.String({ maxLength: 256 })),
   thinking: Type.Optional(Type.String({ maxLength: 32 })),

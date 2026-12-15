@@ -795,6 +795,8 @@ globalThis.execution = Object.freeze({
     const owner = provider === "auto" ? (needsHub ? "supervisor" : durable ? "residency" : "omp") : provider;
     if ((needsHub && owner !== "supervisor") || (durable !== undefined && durable !== (owner !== "omp")))
       throw new Error("Execution requirements conflict with provider");
+    if (options.steerable !== undefined && owner !== "supervisor")
+      throw new Error("steerable requires Supervisor");
     if (options.recoveryRetries !== undefined && (owner !== "residency" || !options.after))
       throw new Error("recoveryRetries requires a durable local dependency");
     if (options.timeoutMs !== undefined) {

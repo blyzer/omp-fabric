@@ -219,7 +219,7 @@ export class SupervisorCallbackReceiver {
     }
     let settled: string[];
     try {
-      settled = await this.#options.steps.settleFromCallback(jobId, status);
+      settled = await this.#options.steps.settleFromCallback(jobId, status, undefined, payload.termination_reason);
     } catch (error) {
       // A failed ledger write: let the hub retry the delivery.
       this.#log(`callback for ${jobId} not recorded: ${error instanceof Error ? error.message : String(error)}`);
