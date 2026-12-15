@@ -60,6 +60,15 @@ describe("MeshProvider membership", () => {
     );
 
     await expect(
+      provider.invoke("publish", { topic: "fabric.state", data: {} }, context),
+    ).rejects.toThrow("reserved for host coordination");
+    await expect(
+      provider.invoke("put", { key: "state/current", value: {} }, context),
+    ).rejects.toThrow("reserved for host coordination");
+    await expect(
+      provider.invoke("delete", { key: "state/current" }, context),
+    ).rejects.toThrow("reserved for host coordination");
+    await expect(
       provider.invoke("publish", { topic: "fabric.control.ack", data: {} }, context),
     ).rejects.toThrow("reserved for host coordination");
     await expect(

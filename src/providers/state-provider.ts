@@ -5,6 +5,7 @@ import type {
   FabricProviderListRequest,
 } from "../protocol.js";
 import type { MeshIdentity, MeshStore } from "../mesh/store.js";
+import { assessReadiness } from "../state/readiness.js";
 import { StateStore, type StateTransitionKind } from "../state/store.js";
 import { actionArgNormalizer } from "./arg-normalization.js";
 
@@ -74,6 +75,14 @@ const verifySchema = {
       type: "boolean",
       description: "Also replay evidence from labels before the last representation transition.",
     },
+    independent: {
+      type: "boolean",
+      description: "Require a different host session from the current transition creator. Omit labels.",
+    },
+    treeSafe: {
+      type: "boolean",
+      description: "Allow reuse for identical Git trees only when all evidence is independent of commit metadata and history. Requires git and independent.",
+    },
     git: { type: "boolean", description: "Bind to a clean Git commit and recheck freshness on reads" },
     timeoutMs: { type: "number", minimum: 1, description: "Per-command timeout (default 30s)" },
   },
@@ -126,9 +135,24 @@ const checkGoalSchema = {
 
 const emptySchema = { type: "object", properties: {}, additionalProperties: false };
 
+const readinessSchema = {
+  type: "object",
+  properties: {
+    repo: { type: "string", description: "GitHub owner/repository" },
+    pr: { type: "integer", minimum: 1 },
+    reuseMaxAgeMs: {
+      type: "integer", minimum: 1,
+      description: "Opt into identical-tree reuse for evidence up to this age in milliseconds",
+    },
+  },
+  required: ["repo", "pr"],
+  additionalProperties: false,
+};
+
 const schemasByAction: Record<string, Record<string, unknown>> = {
   transition: transitionSchema,
   get: emptySchema,
+  readiness: readinessSchema,
   history: historySchema,
   complexity: complexitySchema,
   verify: verifySchema,
@@ -153,6 +177,13 @@ const descriptors: FabricActionDescriptor[] = [
       "Return the current state head, goal, compact complexity summary, recent labels, and current/recent certification state",
     inputSchema: emptySchema,
     risk: "read",
+    namespace: "state",
+  },
+  {
+    name: "readiness",
+    description: "Assess an open GitHub PR against current independent Git evidence and live CI. Advisory only.",
+    inputSchema: readinessSchema,
+    risk: "network",
     namespace: "state",
   },
   {
@@ -292,6 +323,8 @@ export class StateProvider implements FabricProvider {
         context.update(`State transitioned to "${to}" via "${label}"`);
         return { event, head };
       }
+      case "readiness":
+        return assessReadiness(this.#store, args, context.cwd, context.signal);
       case "get": {
         const { head, goal, complexity, certification } = this.#store.get(context.cwd);
         const { labels } = this.#store.history({ limit: 20, cwd: context.cwd });
@@ -330,6 +363,8 @@ export class StateProvider implements FabricProvider {
           name: "verify",
         });
         const result = await this.#store.verify({
+          treeSafe: args.treeSafe === true,
+          independent: args.independent === true,
           git: args.git === true,
           ...(labels ? { labels } : {}),
           includeArchived,
