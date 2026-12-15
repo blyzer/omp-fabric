@@ -757,9 +757,36 @@ const __executionHandle = (owner, id) => {
     cancel: () => route("cancel", "stop"),
   });
 };
+// One explicit status observation per distinct receipt. Keep the ordinary
+// launch path free of extra bridge calls and never forward receipts to workers.
+const __requireSuccessful = async (requires) => {
+  const receipts = Array.isArray(requires) ? requires : [requires];
+  if (!receipts.length) throw new Error("Expected at least one execution receipt");
+  const jobs = new Map();
+  for (const receipt of receipts) {
+    const job = __executionHandle(receipt?.owner, receipt?.id);
+    jobs.set(job.owner + "/" + job.id, job);
+  }
+  for (const [key, job] of jobs) {
+    const status = await job.status();
+    const hub = job.owner === "supervisor";
+    const matches = hub
+      ? status?.stepId === job.id
+      : status?.id === job.id && (job.owner === "residency"
+          ? status.residency === "durable"
+          : status.residency === undefined || status.residency === "session");
+    if (!matches) throw new Error("Execution receipt does not match owner response: " + key);
+    const success = hub ? status.state === "settled" && status.jobStatus === "done"
+                        : status.status === "completed";
+    if (!success) {
+      const state = hub ? status.state + "/" + (status.jobStatus ?? "unknown") : status.status;
+      throw new Error("Execution prerequisite " + key + " has not succeeded (" + state + ")");
+    }
+  }
+};
 globalThis.execution = Object.freeze({
   resume: ({owner, id}) => __executionHandle(owner, id),
-  run: async ({prompt, provider = "auto", durable, ...options}) => {
+  run: async ({prompt, provider = "auto", durable, requires, ...options}) => {
     if (!["auto", "omp", "residency", "supervisor"].includes(provider))
       throw new Error("Unknown execution provider");
     if (typeof prompt !== "string" || !prompt.trim()) throw new Error("Execution requires a prompt");
@@ -781,6 +808,7 @@ globalThis.execution = Object.freeze({
         delete options.timeoutMs;
       }
       if (!options.stepId) throw new Error("Supervisor execution requires a stable stepId");
+      if (requires !== undefined) await __requireSuccessful(requires);
       const step = await __call("supervisor.start", { ...options, prompt });
       return __executionHandle(owner, step.stepId);
     }
@@ -792,6 +820,7 @@ globalThis.execution = Object.freeze({
         throw new Error("Local maxTime must be between 1s and 24h");
       delete options.maxTime;
     }
+    if (requires !== undefined) await __requireSuccessful(requires);
     const agent = await __call("agents.spawn", {
       ...options, task: prompt, runner: "omp", residency: owner === "residency" ? "durable" : "session",
     });

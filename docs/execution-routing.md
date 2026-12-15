@@ -40,6 +40,38 @@ return { owner: tests.owner, id: tests.id };
 - A local `stepId` requires mesh storage. Reserve 32-character lowercase hex IDs for agents. Fabric reserves `execution/steps/<stepId>` with a version check immediately before launch. A confirmed retry with the same request returns the original agent ID. A changed request fails. A concurrent caller can see a reservation before confirmation. After a lost acknowledgement, replaying the same request confirms the reserved ID if the owner recognizes it. Otherwise the reservation remains in place. Inspect the existing runs before considering a fresh key. Local reservations prevent blind relaunch and do not guarantee exactly-once execution.
 - Session handles require the original manager. Durable handles use the existing resident host. Cleaning up the agent makes its receipt unavailable. The launch ledger stores only a format version, request hash, owner, state and agent ID.
 
+## Requiring successful steps across owners
+
+Use `requires` inside an existing workflow or pipeline stage when work depends on
+one or more receipts. For example, given a resident review and a Supervisor build
+saved by earlier stages, run the final check locally.
+
+```ts
+const verify = await execution.run({
+  prompt: "Verify the release artifacts",
+  stepId: "verify-release-v1",
+  requires: [reviewReceipt, buildReceipt]
+});
+return { owner: verify.owner, id: verify.id };
+```
+
+Pass a single handle, a saved `{owner, id}` receipt, or a nonempty array of either.
+Fabric validates the receipts, checks each distinct owner and ID in order, and
+stops at the first unsuccessful check. Local jobs must be `completed`. Supervisor
+steps must be `settled` with job status `done`. An unavailable owner, mismatched
+response or pending job blocks submission. Retry the call after completion.
+
+The check runs once per submission, including keyed replays. To inspect an
+already launched job without rechecking its prerequisites, use `execution.resume`.
+Only the child request determines routing and the launch key fingerprint.
+Parent outputs and receipts stay out of the child request. Each check uses the
+existing status action and its normal permissions and call budget. Calls without
+`requires` make no additional status requests.
+
+Use `after` to wait or schedule within a supported owner. If you combine both
+options, Fabric checks `requires` before handing off to `after`. A pending
+cross-owner check creates no queued work or background watcher.
+
 ## Completion notifications
 
 Read the `fabric.execution` mesh topic for best-effort `execution.terminal` events.

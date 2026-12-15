@@ -1645,6 +1645,8 @@ interface FabricExecutionApi {
   run(args: {
     prompt: string;
     provider?: "auto" | FabricExecutionOwner;
+    /** Check all owners once before submission. Pending or unsuccessful receipts block launch. */
+    requires?: FabricExecutionReceipt | readonly FabricExecutionReceipt[];
     durable?: boolean;
     stepId?: string;
     machine?: string;

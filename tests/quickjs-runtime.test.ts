@@ -1607,3 +1607,62 @@ it("rejects invalid execution deadlines before dispatch", async () => {
   }
   expect(host).not.toHaveBeenCalled();
 });
+
+it("checks mixed receipts once and keeps prerequisite data out of the child request", async () => {
+  const host = vi.fn(async (ref: string, args: Record<string, unknown>) => {
+    if (ref === "supervisor.status") return { stepId: args.stepId, state: "settled", jobStatus: "done" };
+    if (ref === "agents.status") return { id: args.id, status: "completed", residency: "durable" };
+    return { id: "child" };
+  });
+  const result = await new QuickJsRuntime().execute(`
+    const local = execution.resume({owner:"residency", id:"local"});
+    const remote = {owner:"supervisor", id:"build"};
+    const child = await execution.run({prompt:"verify", requires:[local,remote,local]});
+    return child.owner;
+  `, host, options);
+  expect(result.value).toBe("omp");
+  expect(host.mock.calls.map(([ref, args]) => [ref, args])).toEqual([
+    ["agents.status", { id: "local" }],
+    ["supervisor.status", { stepId: "build" }],
+    ["agents.spawn", { task: "verify", runner: "omp", residency: "session" }],
+  ]);
+});
+
+it("checks a session receipt before starting a hub step", async () => {
+  const host = vi.fn(async (ref: string, args: Record<string, unknown>) =>
+    ref === "agents.status" ? { id: args.id, status: "completed" } : { stepId: args.stepId });
+  const result = await new QuickJsRuntime().execute(`
+    const job = await execution.run({stepId:"deploy", machine:"box", prompt:"publish",
+      requires:{owner:"omp", id:"review"}});
+    return job.owner;
+  `, host, options);
+  expect(result.value).toBe("supervisor");
+  expect(host.mock.calls.map(([ref, args]) => [ref, args])).toEqual([
+    ["agents.status", { id: "review" }],
+    ["supervisor.start", { stepId: "deploy", machine: "box", prompt: "publish" }],
+  ]);
+});
+
+it("does not dispatch or poll when any required receipt is invalid or unsuccessful", async () => {
+  for (const [owner, status] of [
+    ["omp", { id: "a", status: "running" }],
+    ["omp", { id: "b", status: "completed" }],
+    ["residency", { id: "a", status: "completed", residency: "session" }],
+    ["supervisor", { stepId: "a", state: "settled", jobStatus: "canceled" }],
+    ["supervisor", { stepId: "a", state: "indeterminate", jobStatus: "done" }],
+  ] as const) {
+    const host = vi.fn(async (ref: string) => status);
+    const result = await new QuickJsRuntime().execute(
+      'await execution.run({prompt:"ship", durable:true, requires:{owner:"' + owner + '",id:"a"}});',
+      host, options);
+    expect(result.error).toMatch(/prerequisite|does not match/);
+    expect(host.mock.calls.map(([ref]) => ref)).toEqual([owner === "supervisor" ? "supervisor.status" : "agents.status"]);
+  }
+  const host = vi.fn(async () => null);
+  for (const requires of [[], null, [{ owner: "omp", id: "a" }, { owner: "invalid", id: "b" }]]) {
+    const result = await new QuickJsRuntime().execute(
+      'await execution.run(' + JSON.stringify({ prompt: "ship", requires }) + ');', host, options);
+    expect(result.error).toMatch(/receipt/);
+  }
+  expect(host).not.toHaveBeenCalled();
+});
