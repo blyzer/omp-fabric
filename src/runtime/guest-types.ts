@@ -1280,12 +1280,14 @@ interface FabricGoalWatch {
   actor?: FabricActorInfo;
 }
 /** Goal controls use agents. Hub actions require supervisor.enabled and mesh. */
-interface FabricSupervisorApi {
+interface FabricGoalControls {
   watch(args: { goal: string; execution?: "auto" | "omp" | "actor" }): Promise<FabricGoalWatch>;
   inspect(args: { id: string }): Promise<FabricGoalWatch>;
   pause(args: { id: string }): Promise<FabricGoalWatch>;
   resume(args: { id: string }): Promise<FabricGoalWatch>;
   stop(args: { id: string }): Promise<FabricGoalWatch>;
+}
+interface FabricHubControls {
   ask(args: FabricPeerQuestion & {prompt:string}): Promise<FabricPeerReply>;
   answer(args: FabricPeerQuestion & {requestId:string}): Promise<FabricPeerReply>;
   /** Idempotent: the same stepId and request resumes the step instead of launching again. */
@@ -1630,6 +1632,7 @@ declare const schema: FabricSchemaApi;
 declare const components: FabricComponentsApi;
 declare const compact: FabricCompactApi;
 declare const codemap: FabricCodemapApi;
+interface FabricSupervisorApi extends FabricGoalControls, FabricHubControls {}
 declare const supervisor: FabricSupervisorApi;
 type FabricExecutionOwner = "omp" | "residency" | "supervisor";
 interface FabricExecutionReceipt { owner: FabricExecutionOwner; id: string }
@@ -1803,10 +1806,22 @@ export const guestTypeDeclarations = (
         (declarations, declaration) => declarations.replace(declaration, ""),
         GUEST_TYPE_DECLARATIONS,
       );
-  let result = (options.excludeGlobals ?? []).reduce(
-    (declarations, name) => declarations.replace(globalDeclarationLine(name), ""),
+  // The supervisor guest namespace combines two independently gated providers.
+  const excluded = options.excludeGlobals ?? [];
+  const goals = !excluded.includes("agents");
+  const hub = !excluded.includes("supervisor");
+  let result = excluded.reduce(
+    (declarations, name) => {
+      if (name === "supervisor" && goals) {
+        return declarations.replace(globalDeclarationLine(name), "declare const supervisor: FabricGoalControls;\n");
+      }
+      return declarations.replace(globalDeclarationLine(name), "");
+    },
     base,
   );
+  if (!goals && hub) {
+    result = result.replace(globalDeclarationLine("supervisor"), "declare const supervisor: FabricHubControls;\n");
+  }
   if (fullCodeMode && options.coreOverrides && result.includes(OMP_LOOSE_DECLARATION)) {
     result = result.replace(
       OMP_LOOSE_DECLARATION,
