@@ -1572,3 +1572,11 @@ it("rejects misspelled model selectors before calling the default provider", asy
   expect(result.error).toContain("Unknown model selector");
   expect(host).not.toHaveBeenCalled();
 });
+
+it("routes native supervisor controls without a hub and pins the action", async () => {
+  const result = await new QuickJsRuntime().execute(`
+    const {id} = await supervisor.watch({goal:"test"});
+    return await supervisor.pause({id,action:"stop"});
+  `, async (ref,args) => ({ref,args,id:"watch1"}), options);
+  expect(result.value).toMatchObject({ref:"agents.supervise",args:{action:"pause",id:"watch1"}});
+});

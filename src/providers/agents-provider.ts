@@ -1,3 +1,4 @@
+import { supervise } from "./goal-watch.js";
 import { consultModel } from "./model-consult.js";
 import type { ImageContent } from "@oh-my-pi/pi-ai";
 import { ActorManager, ActorRegistryOwnershipError } from "../actors/manager.js";
@@ -991,6 +992,8 @@ export class AgentsProvider implements FabricProvider {
         });
       case "unsubscribe":
         return this.lifecycle.unsubscribe(String(args.id));
+      case "supervise":
+        return supervise(this, args, context);
       case "consult":
         return consultModel(args, context);
       case "models": {

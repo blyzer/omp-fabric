@@ -737,7 +737,10 @@ globalThis.ask = async ({ prompt, provider, model, target, ...rest }) => {
     return __toolsBase.call(target.ref, { ...target.args, prompt });
   throw new Error("Unknown ask target");
 };
-globalThis.supervisor = __providerProxy("supervisor");
+globalThis.supervisor = __lazyNamespace([], (action) =>
+  ["watch", "inspect", "pause", "resume", "stop"].includes(action)
+    ? (args = {}) => __call("agents.supervise", { ...args, action })
+    : (args = {}) => __call("supervisor." + action, args));
 // Route through the ordinary host bridge so existing permissions, auditing and
 // agent budgets apply. The owner is fixed before dispatch, even on timeout.
 const __executionHandle = (owner, id) => {

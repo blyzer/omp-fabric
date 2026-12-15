@@ -2430,3 +2430,58 @@ describe("AgentsProvider switchModel", async () => {
   });
 });
 
+
+describe("native supervision", () => {
+  it("coalesces actor watches and changes only the owned subscriptions", async () => {
+    const { provider, actors } = setup();
+    const invoke = (action: string, args: Record<string, unknown>) =>
+      provider.invoke("supervise", { action, ...args }, context);
+    const input = { goal: "Verify tests" };
+    const watch = await invoke("watch", input) as { id: string };
+    const key = { id: watch.id };
+    expect(watch).toMatchObject({ owner: "actor", status: "active", actor: {
+      events: ["agent_end", "tool_error"], coalesce: true, triggerTurn: true,
+      tools: ["read", "grep", "find", "ls"], extensions: false,
+    } });
+    expect(await invoke("watch", input)).toMatchObject(key);
+    expect(actors.list()).toHaveLength(1);
+    await expect(invoke("watch", {goal:"different"})).rejects.toThrow(/different/);
+    expect(await invoke("pause", key)).toMatchObject({status:"paused",actor:{events:[]}});
+    expect(await invoke("inspect", key)).toMatchObject({status:"paused"});
+    expect(await invoke("resume", key)).toMatchObject({status:"active"});
+    expect(await invoke("stop", key)).toMatchObject({status:"stopped"});
+    const other = await provider.invoke("create", createRequest, context) as {id:string};
+    await expect(invoke("stop", {id:other.id})).rejects.toThrow(/supervisor ID/);
+    await expect(invoke("watch", {...input,interval:"5m"})).rejects.toThrow(/Unsupported/);
+  });
+
+  it("uses OMP directly with no actor launch, conflicting goal replacement or fallback after failure", async () => {
+    const { provider, actors } = setup();
+    const create = vi.spyOn(actors,"create");
+    const state = {goal:{status:"inactive", objective:""}};
+    const set = vi.fn(async ({action,objective}:{action:string;objective?:string}) => {
+      state.goal = {status:action==="drop"?"inactive":action==="pause"?"paused":"active",
+        objective:objective ?? state.goal.objective};
+      return {ok:true,state};
+    });
+    const host = {sessionManager:{getSessionId:()=>"s"},isIdle:()=>true,sessionModes:{getState:()=>state,set}};
+    const run = (action:string,args:Record<string,unknown>) => provider.invoke("supervise",{action,...args},
+      {...context,extensionContext:host as unknown as ExtensionContext});
+    const input = {goal:"test"};
+    const started = await run("watch",input) as {id:string};
+    const key = {id:started.id};
+    expect(started).toMatchObject({owner:"omp",status:"active"});
+    expect(await run("watch",input)).toEqual(started);
+    expect(await run("inspect",key)).toEqual(started);
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(await run("pause",key)).toMatchObject({status:"paused"});
+    expect(await run("resume",key)).toMatchObject({status:"active"});
+    state.goal.objective="other";
+    await expect(run("stop",key)).rejects.toThrow(/different/);
+    state.goal.objective="test";
+    expect(await run("stop",key)).toMatchObject({status:"stopped"});
+    set.mockResolvedValueOnce({ok:false,state,code:"busy",message:"busy"} as never);
+    await expect(run("watch",input)).rejects.toThrow(/busy/);
+    expect(create).not.toHaveBeenCalled();
+  });
+});

@@ -1273,8 +1273,19 @@ interface FabricSupervisorStep {
   updatedAt: number;
   settledAt?: number;
 }
-/** Durable steps on an omp-supervisor hub; available when supervisor.enabled and the mesh are on. */
+interface FabricGoalWatch {
+  id: string;
+  owner: "omp" | "actor";
+  status: "active" | "paused" | "stopped";
+  actor?: FabricActorInfo;
+}
+/** Goal controls use agents. Hub actions require supervisor.enabled and mesh. */
 interface FabricSupervisorApi {
+  watch(args: { goal: string; execution?: "auto" | "omp" | "actor" }): Promise<FabricGoalWatch>;
+  inspect(args: { id: string }): Promise<FabricGoalWatch>;
+  pause(args: { id: string }): Promise<FabricGoalWatch>;
+  resume(args: { id: string }): Promise<FabricGoalWatch>;
+  stop(args: { id: string }): Promise<FabricGoalWatch>;
   ask(args: FabricPeerQuestion & {prompt:string}): Promise<FabricPeerReply>;
   answer(args: FabricPeerQuestion & {requestId:string}): Promise<FabricPeerReply>;
   /** Idempotent: the same stepId and request resumes the step instead of launching again. */
