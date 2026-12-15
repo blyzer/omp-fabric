@@ -10,7 +10,7 @@ import {
 import { Type, type TSchema } from "@oh-my-pi/omptype/typebox";
 import { describe, expect, it, vi } from "vitest";
 import { CapturedToolCatalog } from "../src/capture/catalog.js";
-import { DEFAULT_FABRIC_CONFIG } from "../src/config.js";
+import { DEFAULT_FABRIC_CONFIG, normalizeFabricConfig } from "../src/config.js";
 import { ActionRegistry } from "../src/core/action-registry.js";
 import {
   FabricExecutionService,
@@ -65,6 +65,7 @@ const setup = async (
   cwd: string,
   registeredTools: RegisteredTool[],
   authorizer?: FabricExecutionAuthorizer,
+  interceptWorktreeAdd?: () => boolean,
 ): Promise<{ catalog: CapturedToolCatalog; service: FabricExecutionService; runner: ExtensionRunner }> => {
   const runner = makeRunner();
   const catalog = new CapturedToolCatalog();
@@ -76,7 +77,7 @@ const setup = async (
   );
   const captured = new CapturedToolsProvider(catalog);
   const registry = new ActionRegistry();
-  registry.register(await OmpToolsProvider.create(cwd, catalog, captured));
+  registry.register(await OmpToolsProvider.create(cwd, catalog, captured, undefined, undefined, undefined, interceptWorktreeAdd));
   const config = structuredClone(DEFAULT_FABRIC_CONFIG);
   config.fullCodeMode = true;
   config.approvals.read = "allow";
@@ -95,6 +96,32 @@ const setup = async (
 };
 
 describe("captured core overrides through Fabric execution", () => {
+  it("delegates worktree creation exactly once to the active bash override when interception is disabled", async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "fabric-wt-route-"));
+    const calls: Array<Record<string, unknown>> = [];
+    const override = makeOverride("bash", Type.Object({ command: Type.String() }), calls);
+    let config = normalizeFabricConfig({});
+    expect(config.executor.interceptWorktreeAdd).toBe(true);
+    const { catalog, service } = await setup(cwd, [override], undefined, () => config.executor.interceptWorktreeAdd);
+    try {
+      config = normalizeFabricConfig({ executor: { interceptWorktreeAdd: false } });
+      const command = "git worktree add -b topic linked HEAD";
+      const result = await service.execute({
+        code: `return omp.bash({ command: ${JSON.stringify(command)} });`,
+        signal: undefined,
+        parentToolCallId: "worktree-override",
+        context: makeContext(cwd),
+        onPartial() {},
+      });
+      expect(result.success).toBe(true);
+      expect(calls).toEqual([{ command }]);
+      expect(fs.existsSync(path.join(cwd, "linked"))).toBe(false);
+    } finally {
+      catalog.clear();
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("fails closed instead of bypassing a bash override that does not support cwd", async () => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "omp-fabric-core-bash-cwd-"));
     const calls: Array<Record<string, unknown>> = [];

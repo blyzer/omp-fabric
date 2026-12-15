@@ -557,6 +557,7 @@ export class FabricRuntimeState {
           this.#hostActiveTools,
           sessionIdentity,
           () => this.#config?.executor.autoBackground ?? false,
+          () => this.#config?.executor.interceptWorktreeAdd ?? true,
         ),
       }));
     }
