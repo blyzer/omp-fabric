@@ -51,6 +51,13 @@ class FakeHub {
   readonly jobs = new Map<string, { status: string; report: string }>();
   readonly schedules = new Map<string, { target: string; status: string; child?: string }>();
   readonly keys = new Map<string, { fingerprint: string; id: string }>();
+  capabilities: unknown = {
+    protocolVersion: 1,
+    operations: {
+      run: { allowed: true, ready: true, idempotency_key: true },
+      schedule: { allowed: true, ready: true, idempotency_key: true },
+    },
+  };
   launches = 0;
   loseNextAnswer = false;
   refuseNext: string | undefined;
@@ -63,12 +70,12 @@ class FakeHub {
     let text: string;
     let isError = false;
     try {
-      text = JSON.stringify(this.#handle(name, args));
+      text = JSON.stringify(name === "capabilities" ? this.capabilities : this.#handle(name, args));
     } catch (error) {
       isError = true;
       text = error instanceof Error ? error.message : String(error);
     }
-    if (this.loseNextAnswer) {
+    if (this.loseNextAnswer && name !== "capabilities") {
       this.loseNextAnswer = false;
       throw new TypeError("socket hang up");
     }
@@ -259,13 +266,13 @@ describe("supervisor steps", () => {
     const { hub, store, steps } = setup();
     const step = await steps.start({ stepId: "build", prompt: "run the build", machine: "mac" });
     expect(step).toMatchObject({ state: "launched", kind: "run", jobId: "sub_1", attempts: 1 });
-    expect(hub.calls[0]!.args).toMatchObject({
+    expect(hub.calls[1]!.args).toMatchObject({
       machine: "mac",
       idempotency_key: steps.idempotencyKey("build"),
       root_session_id: "test",
     });
     expect(await steps.start({ stepId: "build", prompt: "run the build", machine: "mac" })).toEqual(step);
-    expect(hub.calls).toHaveLength(1);
+    expect(hub.calls.map(c => c.tool)).toEqual(["capabilities", "run"]);
     const events = await store.read({ topic: SUPERVISOR_STEP_TOPIC });
     expect(events.map((event) => event.kind)).toEqual(["step.pending", "step.launched"]);
   });
@@ -337,7 +344,7 @@ describe("supervisor steps", () => {
     await steps.start({ stepId: "one", prompt: "p" });
     await steps.start({ stepId: "two", prompt: "q", after: "one" });
     const scheduled = await steps.cancel("two");
-    expect(scheduled.step).toMatchObject({ state: "failed", error: "schedule canceled" });
+    expect(scheduled.step).toMatchObject({ state: "settled", jobStatus: "canceled" });
     const running = await steps.cancel("one");
     expect(running.step).toMatchObject({ state: "settled", jobStatus: "canceled" });
     expect(hub.jobs.get("sub_1")!.status).toBe("canceled");
@@ -515,4 +522,32 @@ describe("supervisor configuration", () => {
       expect(normalizeFabricConfig({ supervisor: { callbackPort } }).supervisor.callbackPort).toBeUndefined();
     }
   });
+});
+
+it("withholds launches without confirmed capabilities", async () => {
+  const { hub, steps } = setup();
+  hub.capabilities = {protocolVersion: 2};
+  await expect(steps.start({stepId: "a", prompt:"p"})).rejects.toThrow(/withheld/);
+  expect(hub.calls.map(c => c.tool)).toEqual(["capabilities"]);
+});
+
+it("filters before applying the ledger limit", async () => {
+  const {steps} = setup();
+  await steps.start({stepId:"a",prompt:"a"});
+  await steps.cancel("a");
+  await steps.start({stepId:"z",prompt:"z"});
+  expect(steps.list(1,"launched").map(s=>s.stepId)).toEqual(["z"]);
+});
+
+it("retries callbacks when schedule resolution is unavailable and never restarts a canceled schedule", async () => {
+  const {steps,hub} = setup({callbackTarget:"fabric-steps"});
+  await steps.start({stepId:"a",prompt:"a"});
+  const follow = {stepId:"b",prompt:"b",after:"a"};
+  await steps.start(follow);
+  hub.capabilities = {};
+  await expect(steps.settleFromCallback("sub_3","done")).rejects.toThrow(/reconcile/);
+  await steps.cancel("b");
+  const count = hub.calls.length;
+  expect((await steps.start(follow)).jobStatus).toBe("canceled");
+  expect(hub.calls.length).toBe(count);
 });

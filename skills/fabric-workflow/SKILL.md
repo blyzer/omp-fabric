@@ -10,6 +10,8 @@ Put the complete loop, phases, and branches in one type-checked `fabric_exec` pr
 
 Core surfaces:
 
+- Use `execution.run({prompt})` for an OMP job, add `durable:true` for local residency, or supply a stable `stepId` and `machine` for Supervisor. Preserve the returned owner and id. Use `execution.resume({owner,id})` to inspect an existing job. Never change owners after a lost response.
+
 - `agent(prompt, { label, tools?, schema?, ... })` for a bounded worker; label every call.
 - `parallel(thunks, { concurrency })` for fan-out; pass functions, not promises.
 - `pipeline(items, ...stages)` for sequential stages per item with cross-item concurrency.

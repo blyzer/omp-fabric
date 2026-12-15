@@ -1603,6 +1603,31 @@ declare const components: FabricComponentsApi;
 declare const compact: FabricCompactApi;
 declare const codemap: FabricCodemapApi;
 declare const supervisor: FabricSupervisorApi;
+type FabricExecutionOwner = "omp" | "residency" | "supervisor";
+interface FabricExecutionReceipt { owner: FabricExecutionOwner; id: string }
+interface FabricExecutionHandle extends FabricExecutionReceipt {
+  status(): ReturnType<FabricAgentsApi["status"]> | ReturnType<FabricSupervisorApi["status"]>;
+  result(): ReturnType<FabricAgentsApi["wait"]> | ReturnType<FabricSupervisorApi["result"]>;
+  cancel(): ReturnType<FabricAgentsApi["stop"]> | ReturnType<FabricSupervisorApi["cancel"]>;
+}
+interface FabricExecutionApi {
+  run(args: {
+    prompt: string;
+    provider?: "auto" | FabricExecutionOwner;
+    durable?: boolean;
+    stepId?: string;
+    machine?: string;
+    after?: string;
+    model?: string;
+    thinking?: FabricThinking;
+    cwd?: string;
+    tools?: string[];
+    maxCost?: number;
+    maxTime?: string;
+  }): Promise<FabricExecutionHandle>;
+  resume(receipt: FabricExecutionReceipt): FabricExecutionHandle;
+}
+declare const execution: FabricExecutionApi;
 declare const judgment: FabricJudgmentApi;
 declare const image: FabricImageApi;
 declare const judge: FabricJudgeApi;

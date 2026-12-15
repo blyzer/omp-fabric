@@ -719,6 +719,44 @@ globalThis.components = __providerProxy("components");
 globalThis.compact = __providerProxy("compact");
 globalThis.codemap = __providerProxy("codemap");
 globalThis.supervisor = __providerProxy("supervisor");
+// Route through the ordinary host bridge so existing permissions, auditing and
+// agent budgets apply. The owner is fixed before dispatch, even on timeout.
+const __executionHandle = (owner, id) => {
+  if (!["omp", "residency", "supervisor"].includes(owner) || typeof id !== "string" || !id.trim())
+    throw new Error("Invalid execution receipt");
+  const hub = owner === "supervisor";
+  const route = (action, local) => hub
+    ? __call("supervisor." + action, {stepId: id})
+    : __call("agents." + local, {id});
+  return Object.freeze({
+    owner, id,
+    status: () => route("status", "status"),
+    result: () => route("result", "wait"),
+    cancel: () => route("cancel", "stop"),
+  });
+};
+globalThis.execution = Object.freeze({
+  resume: ({owner, id}) => __executionHandle(owner, id),
+  run: async ({prompt, provider = "auto", durable, ...options}) => {
+    if (!["auto", "omp", "residency", "supervisor"].includes(provider))
+      throw new Error("Unknown execution provider");
+    if (typeof prompt !== "string" || !prompt.trim()) throw new Error("Execution requires a prompt");
+    if (durable !== undefined && typeof durable !== "boolean") throw new Error("Invalid durable flag");
+    const needsHub = ["machine", "after", "stepId", "maxCost", "maxTime"].some(k => options[k] !== undefined);
+    const owner = provider === "auto" ? (needsHub ? "supervisor" : durable ? "residency" : "omp") : provider;
+    if ((needsHub && owner !== "supervisor") || (durable !== undefined && durable !== (owner !== "omp")))
+      throw new Error("Execution requirements conflict with provider");
+    if (owner === "supervisor") {
+      if (!options.stepId) throw new Error("Supervisor execution requires a stable stepId");
+      const step = await __call("supervisor.start", { ...options, prompt });
+      return __executionHandle(owner, step.stepId);
+    }
+    const agent = await __call("agents.spawn", {
+      ...options, task: prompt, runner: "omp", residency: owner === "residency" ? "durable" : "session",
+    });
+    return __executionHandle(owner, agent.id);
+  },
+});
 globalThis.judgment = __providerProxy("judgment");
 const __imagePromptArgs = (first, second) =>
   typeof first === "string" ? { prompt: first, ...(second ?? {}) } : { ...(first ?? {}) };

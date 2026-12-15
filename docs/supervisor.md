@@ -1,5 +1,7 @@
 # Supervisor steps
 
+See [execution routing](execution-routing.md) for local and remote alternatives. Fabric connects on demand to an existing hub. It never starts a Go process itself. Allow the `capabilities` operation for the caller. An unconfirmed launch stays pending and can be retried with the same request.
+
 The `supervisor` provider runs durable steps as jobs on an
 [omp-supervisor](https://github.com/Xytronix/omp-supervisor) hub and keeps a
 step ledger in the project mesh. The hub owns execution: SSH machines, agent
@@ -8,7 +10,7 @@ hub restarts. Fabric records what it asked for and which job answers it. This
 is design B in [Durable steps](durable-steps-proposal.md).
 
 The provider is off by default. It needs `supervisor.enabled`, the mesh
-(`mesh.enabled`), and a hub that supports `idempotency_key` on `run` and
+(`mesh.enabled`), and a hub that confirms protocol v1 idempotency through `capabilities` for each `run` or
 `schedule`.
 
 ## Connection
@@ -51,8 +53,8 @@ following:
 | --- | --- |
 | `pending` | Recorded; the hub has not confirmed the launch |
 | `launched` | The hub returned a job (or a schedule that has not fired yet) |
-| `settled` | The job ended (`done`, `error` or `canceled`) |
-| `failed` | The hub refused the launch, or the schedule was canceled |
+| `settled` | The schedule was canceled or the job ended (`done`, `error` or `canceled`) |
+| `failed` | The hub refused the launch or the schedule failed |
 | `indeterminate` | The hub restarted mid-launch; a job may or may not exist |
 
 `start` works in three steps:
@@ -68,7 +70,7 @@ returns the original job and launches nothing new.
 Other behaviour:
 
 - A different request under an existing `stepId` is refused.
-- A `failed` step is retried, because the hub released its key.
+- A refused launch can be retried. Steps with a schedule ID retain that ID even after failure or cancellation.
 - An `indeterminate` step is never retried. Inspect the hub's jobs, then use a
   new `stepId`.
 - The mesh namespace is derived from the mesh root, so two projects that share

@@ -153,6 +153,21 @@ export class SupervisorClient {
     signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
     const endpoint = this.#endpoint();
+    if ((tool === "run" || tool === "schedule") && args.idempotency_key !== undefined) {
+      // Resolve the URL and caller once. Schedule refresh also replays this RPC.
+      const info = await this.#request(endpoint, "capabilities", {}, signal);
+      const operations = info.operations as Record<string, Record<string, unknown>> | undefined;
+      const op = operations?.[tool];
+      if (info.protocolVersion !== 1 || op?.allowed !== true || op.ready !== true || op.idempotency_key !== true) {
+        throw new SupervisorTransportError("Supervisor did not confirm idempotency for " + tool + "; launch withheld");
+      }
+    }
+    return this.#request(endpoint, tool, args, signal);
+  }
+
+  async #request(
+    endpoint: SupervisorEndpoint, tool: string, args: Record<string, unknown>, signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
     const timeout = AbortSignal.timeout(this.#timeoutMs);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let response: Response;

@@ -1510,3 +1510,38 @@ describe("QuickJsRuntime guest stack remapping", () => {
     expect(result.error).toContain("omp-fabric-guest.js");
   });
 });
+
+it("routes execution by requirement and preserves ownership on resume", async () => {
+  const host = vi.fn(async (ref: string, args: Record<string,unknown>) =>
+    ref === "supervisor.start" ? {stepId:args.stepId} : {id:"agent1"});
+  const result = await new QuickJsRuntime().execute(`
+    const local = await execution.run({prompt:"local"});
+    await local.result();
+    const resident = await execution.run({prompt:"long",durable:true});
+    await resident.status();
+    const remote = await execution.run({prompt:"remote",machine:"box",stepId:"build"});
+    await execution.resume(JSON.parse(JSON.stringify(remote))).cancel();
+    return [local.owner,resident.owner,remote.owner];
+  `, host, options);
+  expect(result.error).toBeUndefined();
+  expect(result.value).toEqual(["omp","residency","supervisor"]);
+  expect(host.mock.calls.map(([ref,args]) => [ref,args])).toEqual([
+    ["agents.spawn",{task:"local",runner:"omp",residency:"session"}],
+    ["agents.wait",{id:"agent1"}],
+    ["agents.spawn",{task:"long",runner:"omp",residency:"durable"}],
+    ["agents.status",{id:"agent1"}],
+    ["supervisor.start",{prompt:"remote",machine:"box",stepId:"build"}],
+    ["supervisor.cancel",{stepId:"build"}],
+  ]);
+});
+
+it("rejects incompatible requirements and never falls back after dispatch", async () => {
+  const host = vi.fn(async () => {throw new Error("lost response");});
+  const result = await new QuickJsRuntime().execute(`
+    try {await execution.run({prompt:"x",provider:"omp",durable:true});} catch {}
+    try {await execution.run({prompt:"x",machine:"box"});} catch {}
+    await execution.run({prompt:"x",stepId:"job"});
+  `,host,options);
+  expect(result.error).toContain("lost response");
+  expect(host).toHaveBeenCalledTimes(1);
+});
