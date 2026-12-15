@@ -1,3 +1,4 @@
+import { cleanGitHead } from "./git.js";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import {
@@ -358,6 +359,7 @@ const toCertificate = (
       (latestCurrentOutcome.phase === "certified" &&
         latestCurrentOutcome.event.sequence === event.sequence));
   return {
+    ...(typeof data.gitHead === "string" ? { gitHead: data.gitHead } : {}),
     certificateId: event.id,
     sequence: event.sequence,
     certificationStatus: "certified",
@@ -528,7 +530,7 @@ export class StateStore {
     return { ...value, version: entry.version };
   }
 
-  get(): {
+  get(cwd = process.cwd()): {
     head: StateHead | null;
     goal: StateGoal | null;
     complexity: StateComplexitySummary;
@@ -537,11 +539,11 @@ export class StateStore {
       recent: StateCertificate[];
     };
   } {
-    const storedHead = this.getHead();
+    const storedHead = this.readHead();
     const goalEntry = this.store.get(GOAL_KEY);
     const goal = goalEntry ? (goalEntry.value as StateGoal) : null;
     const ledgers = this.complexityLedgers();
-    const history = this.history({});
+    const history = this.history({ cwd });
     const lastComplexity = history.transitions
       .filter((transition) => transition.complexity !== undefined)
       .at(-1)?.complexity;
@@ -552,14 +554,14 @@ export class StateStore {
       : undefined;
     const head = storedHead
       ? (() => {
-          const { certificate: _storedCertificate, ...baseHead } = storedHead;
-          return headRecord?.certificate
+          const { certificate: _storedCertificate, certificationStatus: _status, ...baseHead } = storedHead;
+          return headRecord?.certificate?.current
             ? {
                 ...baseHead,
                 certificationStatus: "certified" as const,
                 certificate: headRecord.certificate,
               }
-            : baseHead;
+            : { ...baseHead, ...(_status === "pending" ? { certificationStatus: _status } : {}) };
         })()
       : null;
     const complexity = {
@@ -578,7 +580,16 @@ export class StateStore {
     };
   }
 
-  getHead(): StateHead | null {
+  getHead(cwd = process.cwd()): StateHead | null {
+    const head = this.readHead();
+    if (head?.certificate?.gitHead && head.certificate.gitHead !== cleanGitHead(cwd)) {
+      const { certificate, certificationStatus, ...base } = head;
+      return base;
+    }
+    return head;
+  }
+
+  private readHead(): StateHead | null {
     const entry = this.store.get(CURRENT_KEY);
     if (!entry) return null;
     const head = this.toHead(entry);
@@ -619,7 +630,7 @@ export class StateStore {
     cwd = process.cwd(),
   ): Promise<{ event: MeshEvent; head: StateHead }> {
     const physicalCurrent = this.store.get(CURRENT_KEY);
-    const current = this.getHead();
+    const current = this.readHead();
     const expectedVersion =
       physicalCurrent?.version ?? this.lastDeletedVersion(CURRENT_KEY);
     if (physicalCurrent && !current) {
@@ -944,6 +955,7 @@ export class StateStore {
   }
 
   history(input: {
+    cwd?: string;
     label?: string;
     limit?: number;
     includeArchived?: boolean;
@@ -954,7 +966,7 @@ export class StateStore {
   } {
     const events = this.stateEvents();
     const committedIds = committedTransitionIds(events);
-    const currentHead = this.getHead();
+    const currentHead = this.readHead();
     const records: StateTransitionRecord[] = [];
     for (const event of events) {
       const record = toRecord(event, committedIds);
@@ -1000,6 +1012,12 @@ export class StateStore {
           ),
         ]
       : eventCertifications;
+    // Only the active certificate can go stale. Keep past evidence visible.
+    for (const certificate of certifications) {
+      if (certificate.current && certificate.gitHead) {
+        certificate.current = cleanGitHead(input.cwd ?? process.cwd()) === certificate.gitHead;
+      }
+    }
     const certificatesBySequence = new Map(
       certifications.map((certificate) => [certificate.sequence, certificate]),
     );
@@ -1304,6 +1322,7 @@ export class StateStore {
   }
 
   async verify(input: {
+    git?: boolean;
     labels?: string[];
     includeArchived?: boolean;
     cwd: string;
@@ -1311,7 +1330,8 @@ export class StateStore {
     signal?: AbortSignal | undefined;
     identity: MeshIdentity;
   }): Promise<VerificationReport> {
-    const verificationHead = this.getHead();
+    const gitHead = input.git ? cleanGitHead(input.cwd) : undefined;
+    const verificationHead = this.readHead();
     const boundedHeadLabel = verificationHead
       ? truncateUtf8(verificationHead.label, EVENT_TEXT_MAX_BYTES)
       : undefined;
@@ -1387,7 +1407,10 @@ export class StateStore {
       });
     }
 
-    for (const target of targets) {
+    if (input.git && !gitHead) {
+      failures.push({ reason: "git-state", message: "Git verification requires a clean checkout with a commit" });
+    }
+    for (const target of input.git && !gitHead ? [] : targets) {
       const evidence = target.evidence ?? [];
       if (evidence.length === 0) {
         failures.push({
@@ -1432,6 +1455,9 @@ export class StateStore {
       });
     }
 
+    if (gitHead && cleanGitHead(input.cwd) !== gitHead) {
+      failures.push({ reason: "git-state", message: "Git checkout changed during verification" });
+    }
     let certified =
       results.length > 0 &&
       failures.length === 0 &&
@@ -1524,6 +1550,7 @@ export class StateStore {
           text: "state certified",
           data: {
             certificationStatus: "certified",
+            ...(gitHead ? { gitHead } : {}),
             targets,
             targetChunk: { index, count: targetChunks.length },
             head: headIdentity,
@@ -1544,7 +1571,7 @@ export class StateStore {
         }
       });
       if (!certificateEvent) throw new Error("State certificate event was not recorded");
-      const certificate = toCertificate(certificateEvent, this.getHead());
+      const certificate = toCertificate(certificateEvent, this.readHead());
       if (!certificate) throw new Error("State certificate event was malformed");
       const durableCertificate = verificationHead && certificate.current
         ? await this.persistCurrentCertificate(
