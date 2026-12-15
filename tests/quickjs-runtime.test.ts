@@ -1666,3 +1666,16 @@ it("does not dispatch or poll when any required receipt is invalid or unsuccessf
   }
   expect(host).not.toHaveBeenCalled();
 });
+
+it("keeps steerable RPC workers opt-in and scoped to Supervisor", async () => {
+  const host = vi.fn(async (ref: string, args: Record<string, unknown>) => ({ stepId: args.stepId }));
+  const result = await new QuickJsRuntime().execute(`
+    try { await execution.run({ prompt: "local", steerable: true }); } catch {}
+    const job = await execution.run({ provider: "supervisor", stepId: "rpc", prompt: "review", steerable: true });
+    return job.owner;
+  `, host, options);
+  expect(result.value).toBe("supervisor");
+  expect(host.mock.calls.map(([ref, args]) => [ref, args])).toEqual([
+    ["supervisor.start", { stepId: "rpc", prompt: "review", steerable: true }],
+  ]);
+});

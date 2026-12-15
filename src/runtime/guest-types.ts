@@ -1278,6 +1278,10 @@ interface FabricSupervisorStep {
   jobId?: string;
   scheduleId?: string;
   jobStatus?: string;
+  retry?: { attempt: number; maxAttempts: number; startedAtMs: number; delayMs: number; recoveryAttempt?: number; quotaResetAtMs?: number };
+  quotaRecoveries?: number;
+  deadline?: string;
+  terminationReason?: string;
   error?: string;
   attempts: number;
   createdAt: number;
@@ -1306,6 +1310,7 @@ interface FabricHubControls {
     stepId: string;
     prompt: string;
     after?: string;
+    steerable?: boolean;
     machine?: string;
     model?: string;
     thinking?: string;
@@ -1660,6 +1665,7 @@ interface FabricExecutionApi {
     requires?: FabricExecutionReceipt | readonly FabricExecutionReceipt[];
     durable?: boolean;
     stepId?: string;
+    steerable?: boolean;
     machine?: string;
     after?: string;
     recoveryRetries?: number;

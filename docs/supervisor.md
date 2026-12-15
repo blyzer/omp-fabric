@@ -161,3 +161,23 @@ How it runs:
 
 `callbackTarget` alone asks the hub for callbacks and starts no receiver. Use
 it for an `agt_` target or a receiver outside Fabric.
+
+### Worker recovery with Supervisor 0.10
+
+For an OMP worker on the local hub, opt into RPC with
+`execution.run({provider:"supervisor", stepId:"review", prompt:"Review the change", steerable:true})`.
+Quota recovery needs a saved session, a confirmed reset and remaining time.
+The hub can resume twice. The option alone never selects a remote owner.
+
+Read a hub step with `await supervisor.status({stepId})`. A running worker can
+report `retry` with `startedAtMs`, `delayMs`, `attempt`, and `maxAttempts`.
+For a quota pause it can also report `recoveryAttempt` and `quotaResetAtMs`.
+Compare the next attempt time with the optional ISO `deadline`. Supervisor
+owns the saved session and resumes eligible jobs under the same job ID.
+`quotaRecoveries` records observed resumptions. A pause keeps the step launched.
+
+A terminal `terminationReason` of `provider_policy` indicates a refusal. Do not
+resubmit the prompt automatically. Use the existing step ID for ambiguous
+launch responses. Completion callbacks settle the same ledger and clear
+pending retry timing. Older hubs can omit these fields. Fabric adds no
+background status requests or local worker retry loop.

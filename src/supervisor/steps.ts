@@ -23,6 +23,8 @@ const STEP_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 export type SupervisorStepKind = "run" | "schedule";
 export type SupervisorStepState = "pending" | "launched" | "settled" | "failed" | "indeterminate";
 
+const counter = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const TERMINAL_JOB_STATUSES = new Set(["done", "error", "canceled"]);
 
 export interface SupervisorStepRecord {
@@ -41,6 +43,10 @@ export interface SupervisorStepRecord {
   scheduleId?: string;
   /** Last observed Supervisor job status. */
   jobStatus?: string;
+  retry?: { attempt: number; maxAttempts: number; startedAtMs: number; delayMs: number; recoveryAttempt?: number; quotaResetAtMs?: number };
+  quotaRecoveries?: number;
+  deadline?: string;
+  terminationReason?: string;
   error?: string;
   attempts: number;
   createdAt: number;
@@ -53,6 +59,7 @@ export interface SupervisorStartInput {
   prompt: string;
   after?: string;
   machine?: string;
+  steerable?: boolean;
   model?: string;
   thinking?: string;
   cwd?: string;
@@ -235,7 +242,7 @@ export class SupervisorSteps {
     }
     if (next.jobId !== undefined && next.state !== "failed") {
       const status = await this.#client.call("status", { job_id: next.jobId }, signal);
-      next = this.#observeJob(next, stringField(status.status));
+      next = this.#observeJob(next, stringField(status.status), status);
     }
     return this.#save(record, version, next);
   }
@@ -254,7 +261,7 @@ export class SupervisorSteps {
       ...(maxChars !== undefined ? { max_chars: maxChars } : {}),
     }, signal);
     const { record, version } = this.#required(stepId);
-    step = await this.#save(record, version, this.#observeJob(record, stringField(result.status)));
+    step = await this.#save(record, version, this.#observeJob(record, stringField(result.status), result));
     return { step, result };
   }
 
@@ -294,7 +301,7 @@ export class SupervisorSteps {
    * a schedule's child job id is only learned from the hub. Idempotent: a
    * repeated callback finds the step settled and changes nothing.
    */
-  async settleFromCallback(jobId: string, status: string, signal?: AbortSignal): Promise<string[]> {
+  async settleFromCallback(jobId: string, status: string, signal?: AbortSignal, reason?: unknown): Promise<string[]> {
     const linked = this.#scan().filter((record) => record.jobId === jobId);
     if (linked.length === 0) {
       let unresolved = false;
@@ -312,7 +319,7 @@ export class SupervisorSteps {
     const settled: string[] = [];
     for (const record of linked) {
       const next = await this.#update(record.stepId, (current) =>
-        current.jobId === jobId && current.state === "launched" ? this.#observeJob(current, status) : current);
+        current.jobId === jobId && current.state === "launched" ? this.#observeJob(current, status, { termination_reason: reason }) : current);
       if (next.state === "settled") settled.push(next.stepId);
     }
     return settled;
@@ -362,6 +369,7 @@ export class SupervisorSteps {
     if (typeof input.prompt !== "string" || input.prompt.trim() === "") throw new Error("prompt is required");
     const common: Record<string, unknown> = {
       prompt: input.prompt,
+      ...(input.steerable !== undefined ? { steerable: input.steerable } : {}),
       title: input.title ?? `fabric:${stepId}`,
       ...(input.model !== undefined ? { model: input.model } : {}),
       ...(input.thinking !== undefined ? { thinking: input.thinking } : {}),
@@ -446,11 +454,28 @@ export class SupervisorSteps {
     return saved;
   }
 
-  #observeJob(record: SupervisorStepRecord, status: string | undefined): SupervisorStepRecord {
+  #observeJob(record: SupervisorStepRecord, status: string | undefined, payload: Record<string, unknown>): SupervisorStepRecord {
     if (!status) return record;
     const terminal = TERMINAL_JOB_STATUSES.has(status);
+    const next = { ...record };
+    // Only the hub resumes workers. Retain timing, never raw provider diagnostics.
+    if (terminal || "retry_state" in payload) delete next.retry;
+    if (status === "running" && payload.retry_state && typeof payload.retry_state === "object") {
+      const { attempt, maxAttempts, startedAtMs, delayMs, recoveryAttempt, quotaResetAtMs } =
+        payload.retry_state as Record<string, unknown>;
+      if (counter(attempt) && counter(maxAttempts) && counter(startedAtMs) && counter(delayMs)) {
+        next.retry = { attempt, maxAttempts, startedAtMs, delayMs,
+          ...(counter(recoveryAttempt) ? { recoveryAttempt } : {}),
+          ...(counter(quotaResetAtMs) ? { quotaResetAtMs } : {}) };
+      }
+    }
+    if (counter(payload.quota_recoveries)) next.quotaRecoveries = payload.quota_recoveries;
+    if (typeof payload.deadline === "string" && payload.deadline.length <= 40 && Number.isFinite(Date.parse(payload.deadline)))
+      next.deadline = payload.deadline;
+    if (terminal && typeof payload.termination_reason === "string" && /^[a-z0-9_]{1,64}$/.test(payload.termination_reason))
+      next.terminationReason = payload.termination_reason;
     return {
-      ...record,
+      ...next,
       jobStatus: status,
       ...(terminal && record.state !== "settled"
         ? { state: "settled" as const, settledAt: Date.now() }
