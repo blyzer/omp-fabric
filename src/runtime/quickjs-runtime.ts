@@ -764,14 +764,31 @@ globalThis.execution = Object.freeze({
       throw new Error("Unknown execution provider");
     if (typeof prompt !== "string" || !prompt.trim()) throw new Error("Execution requires a prompt");
     if (durable !== undefined && typeof durable !== "boolean") throw new Error("Invalid durable flag");
-    const needsHub = ["machine", "after", "stepId", "maxCost", "maxTime"].some(k => options[k] !== undefined);
+    const needsHub = ["machine", "maxCost"].some(k => options[k] !== undefined);
     const owner = provider === "auto" ? (needsHub ? "supervisor" : durable ? "residency" : "omp") : provider;
     if ((needsHub && owner !== "supervisor") || (durable !== undefined && durable !== (owner !== "omp")))
       throw new Error("Execution requirements conflict with provider");
+    if (options.timeoutMs !== undefined) {
+      if (options.maxTime !== undefined || !Number.isInteger(options.timeoutMs) ||
+          options.timeoutMs < 1000 || options.timeoutMs > 86400000)
+        throw new Error("Use one timeoutMs from 1000 to 86400000 or maxTime");
+    }
     if (owner === "supervisor") {
+      if (options.timeoutMs !== undefined) {
+        options.maxTime = options.timeoutMs + "ms";
+        delete options.timeoutMs;
+      }
       if (!options.stepId) throw new Error("Supervisor execution requires a stable stepId");
       const step = await __call("supervisor.start", { ...options, prompt });
       return __executionHandle(owner, step.stepId);
+    }
+    if (options.maxTime !== undefined) {
+      const match = typeof options.maxTime === "string" && /^([0-9]+)(ms|s|m|h)$/.exec(options.maxTime);
+      if (!match) throw new Error("Local maxTime requires whole milliseconds, seconds, minutes or hours");
+      options.timeoutMs = Number(match[1]) * ({ms:1, s:1000, m:60000, h:3600000})[match[2]];
+      if (options.timeoutMs < 1000 || options.timeoutMs > 86400000)
+        throw new Error("Local maxTime must be between 1s and 24h");
+      delete options.maxTime;
     }
     const agent = await __call("agents.spawn", {
       ...options, task: prompt, runner: "omp", residency: owner === "residency" ? "durable" : "session",

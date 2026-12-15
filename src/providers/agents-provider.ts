@@ -1,3 +1,4 @@
+import { localStep } from "./local-steps.js";
 import { supervise } from "./goal-watch.js";
 import { consultModel } from "./model-consult.js";
 import type { ImageContent } from "@oh-my-pi/pi-ai";
@@ -876,10 +877,16 @@ export class AgentsProvider implements FabricProvider {
         const durableRequest = request.residency === "durable" && request.cwd !== undefined
           ? { ...request, cwd: this.manager.resolveCwd(request.cwd) }
           : request;
-        const handle = durableRequest.residency === "durable"
-          ? await this.#resident().spawnAgent(durableRequest, context.signal)
-          : await this.manager.spawn(durableRequest, context.signal);
-        if (request.residency !== "durable") this.manager.detachSignal(handle.id);
+        const launch = async () => {
+          if (durableRequest.residency === "durable")
+            return this.#resident().spawnAgent(durableRequest, context.signal);
+          const handle = await this.manager.spawn(durableRequest, context.signal);
+          this.manager.detachSignal(handle.id);
+          return handle;
+        };
+        const handle = args.stepId === undefined && args.after === undefined
+          ? await launch()
+          : await localStep(this, args, durableRequest, launch, context.signal);
         this.participants.scheduleRefresh();
         context.activity?.({
           type: "entity",

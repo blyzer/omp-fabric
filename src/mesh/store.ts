@@ -714,14 +714,20 @@ export class MeshStore {
     value: unknown;
     identity: MeshIdentity;
     ifVersion?: number;
+    /** Check a mutually exclusive record under the same lock as this write. */
+    ifAbsentKey?: string;
   }): Promise<MeshStateEntry> {
     this.#validateKey(input.key);
+    if (input.ifAbsentKey !== undefined) this.#validateKey(input.ifAbsentKey);
     const value = jsonClone(input.value);
     if (Buffer.byteLength(JSON.stringify(value), "utf8") > this.maxEventBytes) {
       throw new Error(`Mesh state value exceeds ${this.maxEventBytes} bytes`);
     }
     return this.#withLock(() => {
       const state = readState(this.#statePath, this.#maxStateBytes);
+      if (input.ifAbsentKey !== undefined && Object.hasOwn(state.entries, input.ifAbsentKey)) {
+        throw new Error("Conflicting mesh record already exists: " + input.ifAbsentKey);
+      }
       const existing = state.entries[input.key];
       const storedVersion = state.versions?.[input.key];
       const actualVersion =

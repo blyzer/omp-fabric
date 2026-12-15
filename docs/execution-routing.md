@@ -9,16 +9,34 @@ approvals, agent limits and auditing still apply. No Supervisor connection is ma
 | `{prompt}` | `omp` | `agents.spawn` with the OMP runner and session residency |
 | `{prompt, durable:true}` | `residency` | Same runner with durable residency |
 | `{prompt, stepId, machine}` | `supervisor` | `supervisor.start` on a configured hub target |
-| `{prompt, stepId, after}` | `supervisor` | Schedule a step after the previous job terminates |
+| `{prompt, stepId, timeoutMs}` | `omp` | Claim a local launch key and apply a runtime limit |
+| `{prompt, stepId, after}` | `omp` | Wait for local success before dispatch |
+| `{prompt, stepId, after, provider:"supervisor"}` | `supervisor` | Schedule a hub job after the previous job terminates |
 
-A step ID, machine, dependency, maxCost or maxTime selects the hub. Use a stable project-unique
-step ID for every hub request. Set `provider` to an owner to pin it. Contradictory requirements
-fail before dispatch. There is no automatic retry through a different owner.
+Only `machine` and `maxCost` automatically select the hub. When migrating, pin
+`provider: "supervisor"` when continuing a hub workflow that previously relied on
+`stepId`, `maxTime` or `after` alone to select it. Existing hub receipts still use their original owner.
+Use a project-unique step ID for each keyed submission and keep its owner fixed.
+There is no fallback after dispatch.
+
+## Local chains
 
 ```ts
-const job = await execution.run({ prompt: "Review the migration", durable: true });
-return { owner: job.owner, id: job.id };
+const review = await execution.run({
+  stepId: "migration-review-v1", prompt: "Review the migration", durable: true, timeoutMs: 300000
+});
+const tests = await execution.run({
+  stepId: "migration-tests-v1", after: review.id, prompt: "Run the migration tests", maxTime: "10m"
+});
+return { owner: tests.owner, id: tests.id };
 ```
+
+- Use either `timeoutMs` or an integer `maxTime` with ms, s, m or h. Limits range from one second to 24 hours and apply to the launched job. The enclosing Fabric call has its own deadline.
+- Local `after` accepts an agent ID or the name of an already launched local step. The call consumes the completion as a foreground wait and stays open until success, using an existing completion promise or a temporary resident status file watcher. An unknown, failed, stopped or timed-out prerequisite blocks launch. Cancellation while waiting leaves the child unclaimed. Retry the child from a new call if the enclosing session ends. Use the hub for unattended scheduling.
+- A local `stepId` requires mesh storage. Reserve 32-character lowercase hex IDs for agents. Fabric reserves `execution/steps/<stepId>` with a version check immediately before launch. A confirmed retry with the same request returns the original agent ID. A changed request fails. A concurrent caller can see a reservation before confirmation. A lost acknowledgement or crash may leave the step reserved. Inspect the existing runs before considering a fresh key. Local reservations prevent blind relaunch and do not guarantee exactly-once execution.
+- Session handles require the original manager. Durable handles use the existing resident host. Cleaning up the agent makes its receipt unavailable. The launch ledger stores only a format version, request hash, owner, state and agent ID.
+
+## Receipts
 
 Save the returned receipt in project state to reuse it across calls. For example, given a receipt:
 
@@ -43,7 +61,7 @@ Checked Fabric's pinned @oh-my-pi/pi-coding-agent 19.2.1 and
 | Background agent and waiting | Both versions register task and wait and support async jobs | Fabric exposes the OMP runner through agents.spawn and agents.wait. The guest does not directly register omp.task. |
 | Work beyond TUI shutdown | Async job management has process-shutdown handling | Request durable residency for a detached local owner. |
 | SSH | Both versions contain SSH support | A configured Supervisor target adds persistent job IDs and hub lifecycle operations. |
-| One-time reminder | [OMP 19.6.1 /schedule](https://github.com/can1357/oh-my-pi/blob/d9940e83517ac507405e37492231ea2090d0ecff/packages/coding-agent/src/session/scheduled-prompts.ts#L96-L100) persists prompts across restarts, but headless resumes do not fire timers. I found no equivalent scheduler in the pinned 19.2.1 source. | Prefer the native command for reminders in an interactive session. Use Supervisor for unattended recurring work or dependencies. |
+| One-time reminder | [OMP 19.6.1 /schedule](https://github.com/can1357/oh-my-pi/blob/d9940e83517ac507405e37492231ea2090d0ecff/packages/coding-agent/src/session/scheduled-prompts.ts#L96-L100) persists prompts across restarts, but headless resumes do not fire timers. I found no equivalent scheduler in the pinned 19.2.1 source. | Prefer the native command for reminders in an interactive session. Use Supervisor for unattended recurring work or scheduled dependencies. |
 | Remote jobs and cron | Neither inspected built-in registry lists remote or cron. Extensions or other builds can add them. | Supervisor checks tool ownership at session startup. Use its cron interface for recurring jobs. |
 | Safe retry of remote submissions | No equivalent keyed hub launch contract found in the native task API | The fork verifies the specific run or schedule operation through MCP before submitting. |
 
