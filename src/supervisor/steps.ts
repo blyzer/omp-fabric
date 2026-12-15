@@ -244,7 +244,15 @@ export class SupervisorSteps {
       const status = await this.#client.call("status", { job_id: next.jobId }, signal);
       next = this.#observeJob(next, stringField(status.status), status);
     }
-    return this.#save(record, version, next);
+    try {
+      return await this.#save(record, version, next);
+    } catch (error) {
+      if (!isCasConflict(error)) throw error;
+      // A callback can settle the same job while the hub status is in flight.
+      const current = this.#required(stepId).record;
+      if (current.state === "settled" && current.jobId === next.jobId) return current;
+      throw error;
+    }
   }
 
   /** Reads a step's job result; a terminal job settles the step. */
@@ -260,8 +268,8 @@ export class SupervisorSteps {
       job_id: step.jobId,
       ...(maxChars !== undefined ? { max_chars: maxChars } : {}),
     }, signal);
-    const { record, version } = this.#required(stepId);
-    step = await this.#save(record, version, this.#observeJob(record, stringField(result.status), result));
+    step = await this.#update(stepId, current =>
+      current.jobId === step.jobId ? this.#observeJob(current, stringField(result.status), result) : current);
     return { step, result };
   }
 
@@ -319,7 +327,10 @@ export class SupervisorSteps {
     const settled: string[] = [];
     for (const record of linked) {
       const next = await this.#update(record.stepId, (current) =>
-        current.jobId === jobId && current.state === "launched" ? this.#observeJob(current, status, { termination_reason: reason }) : current);
+        current.jobId === jobId && (current.state === "launched" ||
+          (current.state === "settled" && current.jobStatus === status && !current.terminationReason))
+          ? this.#observeJob(current, status, { termination_reason: reason })
+          : current);
       if (next.state === "settled") settled.push(next.stepId);
     }
     return settled;
@@ -455,7 +466,8 @@ export class SupervisorSteps {
   }
 
   #observeJob(record: SupervisorStepRecord, status: string | undefined, payload: Record<string, unknown>): SupervisorStepRecord {
-    if (!status) return record;
+    // A delayed status or result must never reopen a settled job.
+    if (!status || (record.state === "settled" && record.jobStatus !== status)) return record;
     const terminal = TERMINAL_JOB_STATUSES.has(status);
     const next = { ...record };
     // Only the hub resumes workers. Retain timing, never raw provider diagnostics.

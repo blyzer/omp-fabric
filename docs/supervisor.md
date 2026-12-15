@@ -162,6 +162,19 @@ How it runs:
 `callbackTarget` alone asks the hub for callbacks and starts no receiver. Use
 it for an `agt_` target or a receiver outside Fabric.
 
+### Who starts the worker?
+
+Each execution receipt identifies one owner. A session job uses Fabric's local
+OMP agent manager. A durable local job uses the resident host. A Supervisor
+job goes through the hub's `run` or `schedule` tool. Fabric records the hub ID
+under the step ID and does not spawn a second local agent for that step.
+
+If the hub pauses a worker for quota recovery, it can start a replacement
+process using the saved session and the same job ID. Fabric observes the
+existing job through status and callbacks. After a lost launch response,
+repeat the same keyed request with the same owner. Switching owners or using
+a new key can create a second job.
+
 ### Worker recovery with Supervisor 0.10
 
 For an OMP worker on the local hub, opt into RPC with

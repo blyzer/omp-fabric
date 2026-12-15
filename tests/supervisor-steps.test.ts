@@ -58,6 +58,7 @@ class FakeHub {
       schedule: { allowed: true, ready: true, idempotency_key: true },
     },
   };
+  beforeResponse?: (tool: string) => Promise<void>;
   launches = 0;
   loseNextAnswer = false;
   refuseNext: string | undefined;
@@ -79,6 +80,7 @@ class FakeHub {
       this.loseNextAnswer = false;
       throw new TypeError("socket hang up");
     }
+    await this.beforeResponse?.(name);
     return new Response(
       JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text }], isError } }),
       { status: 200, headers: { "content-type": "application/json" } },
@@ -451,6 +453,30 @@ describe("supervisor callback receiver", () => {
     // Windows has no POSIX permission bits to check.
     if (process.platform !== "win32") expect(fs.statSync(keyPath).mode & 0o777).toBe(0o600);
     expect(loadOrCreateCallbackKey(keyPath)).toBe(key);
+  });
+
+  it.each(["status", "result"])("keeps terminal callbacks ahead of stale %s responses", async (tool) => {
+    const { hub, steps } = setup({ callbackTarget: "fabric-steps" });
+    await steps.start({ stepId: "race", prompt: "test" });
+    Object.assign(hub.jobs.get("sub_1")!, { retry_state: { attempt: 1, maxAttempts: 2, delayMs: 20, startedAtMs: 1000 } });
+    hub.beforeResponse = async name => {
+      if (name === tool) await steps.settleFromCallback("sub_1", "error", undefined, "provider_policy");
+    };
+    const observed = tool === "status" ? await steps.refresh("race") : (await steps.result("race", undefined)).step;
+    expect(observed).toMatchObject({ state: "settled", jobStatus: "error", terminationReason: "provider_policy" });
+    expect(observed.retry).toBeUndefined();
+    expect((await steps.refresh("race")).jobStatus).toBe("error");
+    expect(hub.launches).toBe(1);
+  });
+
+  it("accepts a missing reason from a matching late callback without settling twice", async () => {
+    const { hub, steps, store } = setup({ callbackTarget: "fabric-steps" });
+    await steps.start({ stepId: "late", prompt: "test" });
+    hub.finish("sub_1", "error");
+    const settled = await steps.refresh("late");
+    await steps.settleFromCallback("sub_1", "error", undefined, "provider_policy");
+    expect(steps.get("late")).toMatchObject({ terminationReason: "provider_policy", settledAt: settled.settledAt });
+    expect(await store.read({ topic: "fabric.execution" })).toHaveLength(1);
   });
 
   it("clears a retry when a policy refusal arrives by callback", async () => {
