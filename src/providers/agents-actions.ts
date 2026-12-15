@@ -260,6 +260,21 @@ export const AGENTS_ACTION_DESCRIPTORS: FabricActionDescriptor[] = [
     risk: "agent",
   },
   {
+    name: "consult",
+    description: "Ask one configured OMP model using only the supplied prompt, without tools, transcript or a new agent.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", minLength: 1, maxLength: 65536 },
+        provider: { type: "string", minLength: 1 },
+        model: { type: "string", minLength: 1 },
+      },
+      required: ["prompt"],
+      additionalProperties: false,
+    },
+    risk: "network",
+  },
+  {
     name: "models",
     description:
       "List models exposed by the selected runner. Claude models are enumerated from the installed Claude Code runtime, not hard-coded.",

@@ -130,6 +130,34 @@ export class SupervisorSteps {
     return asRecord(this.#store.get(stepKey(checkedStepId(stepId))));
   }
 
+  async consult(
+    input: { kind: "agent" | "webhook"; id: string } & ({ prompt: string } | { requestId: string }),
+    signal?: AbortSignal,
+  ) {
+    const { id, kind } = input;
+    if (!id.startsWith(kind === "agent" ? "agt_" : "grok-")) throw new Error("Expected an exact Supervisor peer ID");
+    const from = this.#identity.id;
+    const sending = "prompt" in input;
+    const response = sending
+      ? await this.#client.call("prompt", {
+          agent_id: id, text: input.prompt, mode: kind === "agent" ? "ask" : "aside",
+          wait_for: "ack", wait_seconds: 10, from, sender_session_id: this.#identity.sessionId,
+          source: { kind: "agent", from, route: "supervisor" },
+        }, signal)
+      : await this.#client.call("agent", { agent_id: id, request_id: input.requestId }, signal);
+    const row = (sending ? response : response.request) as Record<string, unknown> | undefined;
+    const requestId = row?.request_id ?? row?.delivery_id ?? row?.id;
+    if (!row || typeof requestId !== "string" || !requestId || typeof row.status !== "string" ||
+        (!sending && requestId !== input.requestId)) throw new Error("Missing or mismatched Supervisor consultation");
+    const text = row.answer ?? row.result;
+    return {
+      id, requestId, status: row.status,
+      ...((row.status === "answered" || row.status === "acked") && typeof text === "string" && text ? { text } : {}),
+      ...(typeof row.error === "string" ? { error: row.error } : {}),
+      ...(row.truncated === true ? { truncated: true } : {}),
+    };
+  }
+
   list(limit = 100, state?: SupervisorStepState): SupervisorStepRecord[] {
     return this.#store
       .scan(SUPERVISOR_STEP_PREFIX)

@@ -1545,3 +1545,30 @@ it("rejects incompatible requirements and never falls back after dispatch", asyn
   expect(result.error).toContain("lost response");
   expect(host).toHaveBeenCalledTimes(1);
 });
+
+it("routes each consultation to its explicit owner", async () => {
+  const result = await new QuickJsRuntime().execute(`
+    return await Promise.all([
+      ask({prompt:"p", provider:"google", model:"m"}),
+      ask({prompt:"p", target:{kind:"actor", id:"a"}}),
+      ask({prompt:"p", target:{kind:"agent", id:"agt_a"}}),
+      ask({prompt:"p", target:{kind:"adapter", ref:"custom.review"}})
+    ]);
+  `, async (ref, args) => ({ref,args}), options);
+  expect(result.error).toBeUndefined();
+  expect(result.value).toMatchObject([
+    {ref:"agents.consult",args:{prompt:"p", provider:"google", model:"m"}},
+    {ref:"agents.ask",args:{message:"p",id:"a"}},
+    {ref:"supervisor.ask",args:{kind:"agent",id:"agt_a",prompt:"p"}},
+    {ref:"fabric.$call"},
+  ]);
+});
+
+it("rejects misspelled model selectors before calling the default provider", async () => {
+  const host = vi.fn(async () => null);
+  const result = await new QuickJsRuntime().execute(
+    'return await ask({prompt:"p", target:{kind:"model", provder:"google"}});', host, options,
+  );
+  expect(result.error).toContain("Unknown model selector");
+  expect(host).not.toHaveBeenCalled();
+});

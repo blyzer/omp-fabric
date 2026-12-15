@@ -718,6 +718,25 @@ globalThis.schema = __providerProxy("schema");
 globalThis.components = __providerProxy("components");
 globalThis.compact = __providerProxy("compact");
 globalThis.codemap = __providerProxy("codemap");
+// One explicit destination. Keep every call on its normal registry/approval path.
+globalThis.ask = async ({ prompt, provider, model, target, ...rest }) => {
+  if (typeof prompt !== "string" || !prompt.trim() || Object.keys(rest).length)
+    throw new Error("ask requires a prompt and a supported target");
+  if (target === undefined || target?.kind === "model") {
+    if (target && Object.keys(target).some(key => !["kind", "provider", "model"].includes(key)))
+      throw new Error("Unknown model selector");
+    if (target && (provider !== undefined || model !== undefined))
+      throw new Error("Put model selectors in a single location");
+    return __call("agents.consult", {prompt, provider: target ? target.provider : provider, model: target ? target.model : model});
+  }
+  if (provider !== undefined || model !== undefined) throw new Error("Model selectors require a model target");
+  if (target?.kind === "actor") return __call("agents.ask", {id:target.id, message:prompt});
+  if (target?.kind === "agent" || target?.kind === "webhook")
+    return __call("supervisor.ask", {kind:target.kind, id:target.id, prompt});
+  if (target?.kind === "adapter" && typeof target.ref === "string" && target.ref.trim())
+    return __toolsBase.call(target.ref, { ...target.args, prompt });
+  throw new Error("Unknown ask target");
+};
 globalThis.supervisor = __providerProxy("supervisor");
 // Route through the ordinary host bridge so existing permissions, auditing and
 // agent budgets apply. The owner is fixed before dispatch, even on timeout.

@@ -124,6 +124,11 @@ class FakeHub {
       throw new Error(message);
     }
     switch (tool) {
+      case "prompt":
+        return args.mode === "aside"
+          ? { request_id: "g1", status: "answered", result: "external answer" }
+          : { delivery_id: "d1", status: "delivered" };
+      case "agent": return { request: { id: "d1", status: "acked", result: "answer" } };
       case "run": {
         const { id, replay } = this.#idempotent("run", args, () => this.#launch());
         return { job_id: id, status: this.jobs.get(id)!.status, idempotent_replay: replay };
@@ -366,6 +371,7 @@ describe("supervisor provider", () => {
       "result",
       "cancel",
       "list",
+      "ask", "answer",
     ]);
     expect((await provider.list({ query: "cancel" }, context)).map((action) => action.name)).toEqual(["cancel"]);
     await expect(provider.invoke("start", { stepId: "bad id", prompt: "p" }, context)).rejects.toThrow(/stepId must match|Invalid supervisor.start/);
@@ -550,4 +556,26 @@ it("retries callbacks when schedule resolution is unavailable and never restarts
   const count = hub.calls.length;
   expect((await steps.start(follow)).jobStatus).toBe("canceled");
   expect(hub.calls.length).toBe(count);
+});
+
+it("distinguishes delivery from answers and never resends when polling", async () => {
+  const { provider, hub } = setup();
+  const target = {kind:"agent",id:"agt_test"};
+  const receipt = await provider.invoke("ask",{...target,prompt:"question"},context);
+  expect(receipt).toEqual({id:"agt_test",requestId:"d1",status:"delivered"});
+  expect(hub.calls[0]).toMatchObject({tool:"prompt",args:{mode:"ask",source:{kind:"agent"},sender_session_id:"test"}});
+  expect(await provider.invoke("answer",{...target,requestId:"d1"},context)).toMatchObject({text:"answer"});
+  await expect(provider.invoke("answer",{...target,requestId:"other"},context)).rejects.toThrow(/mismatched/);
+  expect(hub.calls.map(c=>c.tool)).toEqual(["prompt","agent","agent"]);
+});
+
+it("uses the existing webhook request format only for exact Grok IDs", async () => {
+  const { provider, hub } = setup();
+  const input = { kind: "webhook", prompt: "question" };
+  await expect(provider.invoke("ask", { ...input, id: "agt_test" }, context)).rejects.toThrow(/exact/);
+  expect(hub.calls).toHaveLength(0);
+  expect(await provider.invoke("ask", { ...input, id: "grok-review" }, context)).toMatchObject({
+    requestId: "g1", status: "answered", text: "external answer",
+  });
+  expect(hub.calls[0]).toMatchObject({ tool: "prompt", args: { mode: "aside", agent_id: "grok-review" } });
 });

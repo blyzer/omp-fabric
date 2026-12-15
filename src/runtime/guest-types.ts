@@ -660,6 +660,21 @@ interface FabricActorMessage {
 }
 // agentId/agent_id spellings repair to id during agent arg normalization.
 type FabricAgentTargetArgs = { id: string; agentId?: string; agent_id?: string };
+interface FabricConsultation {
+  text: string;
+  provider: string;
+  model: string;
+  usage: unknown;
+  stopReason: string;
+}
+interface FabricModelQuestion { prompt: string; provider?: string; model?: string }
+interface FabricPeerQuestion { kind: "agent" | "webhook"; id: string }
+interface FabricPeerReply { id: string; requestId: string; status: string; text?: string; error?: string; truncated?: boolean }
+declare function ask(input: FabricModelQuestion | { prompt: string; target: {kind:"model"; provider?: string; model?: string} }): Promise<FabricConsultation>;
+declare function ask(input: {prompt:string; target:{kind:"actor"; id:string}}): Promise<FabricActorMessage>;
+declare function ask(input: {prompt:string; target:FabricPeerQuestion}): Promise<FabricPeerReply>;
+declare function ask(input: {prompt:string; target:{kind:"adapter"; ref:string; args?:Record<string,unknown>}}): Promise<unknown>;
+
 interface FabricAgentsApi {
   run(args: FabricAgentRequest): Promise<FabricAgentResult>;
   handoff(args: FabricHandoffRequest): Promise<FabricHandoffResult>;
@@ -1260,6 +1275,8 @@ interface FabricSupervisorStep {
 }
 /** Durable steps on an omp-supervisor hub; available when supervisor.enabled and the mesh are on. */
 interface FabricSupervisorApi {
+  ask(args: FabricPeerQuestion & {prompt:string}): Promise<FabricPeerReply>;
+  answer(args: FabricPeerQuestion & {requestId:string}): Promise<FabricPeerReply>;
   /** Idempotent: the same stepId and request resumes the step instead of launching again. */
   start(args: {
     stepId: string;
