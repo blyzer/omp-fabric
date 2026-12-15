@@ -28,6 +28,38 @@ async function fixture(command = "exit 0") {
   return { git, cwd, open, store, verify };
 }
 
+it.each(["--assume-unchanged", "--skip-worktree"])("rejects hidden edits under %s", async (flag) => {
+  const { git, cwd, store, verify } = await fixture();
+  git("init", "-q");
+  const file = path.join(cwd, "tracked");
+  fs.writeFileSync(file, "original");
+  git("add", "tracked");
+  git("commit", "-qm", "first");
+  expect((await verify()).certified).toBe(true);
+  git("update-index", flag, "tracked");
+  fs.writeFileSync(file, "different");
+  const nested = path.join(cwd, "nested");
+  fs.mkdirSync(nested);
+  expect(store.get(nested).certification.current).toBeNull();
+  expect(await verify()).toMatchObject({ certified: false, results: [] });
+});
+
+it("refuses to certify a replacement tree under the original commit ID", async () => {
+  const { git, cwd, verify } = await fixture();
+  git("init", "-q");
+  git("commit", "--allow-empty", "-qm", "original");
+  const original = git("rev-parse", "HEAD");
+  fs.writeFileSync(path.join(cwd, "extra"), "replacement");
+  git("add", "extra");
+  git("commit", "-qm", "replacement");
+  const replacement = git("rev-parse", "HEAD");
+  git("reset", "--hard", original);
+  git("replace", original, replacement);
+  git("reset", "--hard", original);
+  expect(git("status", "--porcelain")).toBe("");
+  expect(await verify()).toMatchObject({ certified: false, results: [] });
+});
+
 it("rechecks durable certificates against Git even without a state transition", async () => {
   const { git, cwd, open, verify } = await fixture();
   git("init", "-q");
@@ -173,6 +205,9 @@ it("reuses only opted-in independent evidence for the same tree with fresh CI", 
     ready: true, reused: true, verifiedHead: original, prHead: git("rev-parse", "HEAD"),
     certificateId: pass.certificate?.certificateId,
   });
+  git("replace", git("rev-parse", "HEAD"), original);
+  expect(await assess(60000)).toMatchObject({ ready: false, reused: false });
+  git("replace", "-d", git("rev-parse", "HEAD"));
   expect(store.get(cwd).certification.current).toBeNull();
   fs.writeFileSync(path.join(cwd, "change"), "different");
   expect((await assess(60000)).ready).toBe(false);
