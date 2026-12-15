@@ -603,3 +603,13 @@ it("allows only one owner when local and hub claims race across mesh clients", a
   expect(Boolean(store.get("execution/steps/race"))).toBe(!hubWon);
   expect(Boolean(store.get("supervisor/steps/race"))).toBe(hubWon);
 });
+
+it("normalizes hub terminal events once across repeated refreshes", async () => {
+  const { hub, store, steps } = setup();
+  const run = await steps.start({ stepId:"notify", prompt:"private" });
+  hub.finish(run.jobId!);
+  await steps.refresh("notify");
+  await steps.refresh("notify");
+  const events = await store.read({topic:"fabric.execution"});
+  expect(events.map(event=>event.data)).toEqual([{version:1,owner:"supervisor",id:"notify",status:"completed"}]);
+});

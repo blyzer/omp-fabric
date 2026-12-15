@@ -117,6 +117,10 @@ interface ResidentCreateActorCommand {
 
 export type ResidentCommand =
   | ResidentSpawnCommand
+  | (Omit<ResidentSpawnCommand, "operation"> & {
+      operation: "reservedSpawn"; reservedId: string; after?: string; recoveryRetries?: number;
+    })
+  | (Omit<ResidentForegroundCommand, "operation"> & { operation: "cancelPending" })
   | ResidentCleanupCommand
   | ResidentForegroundCommand
   | ResidentRemoveActorCommand
@@ -133,6 +137,7 @@ export interface ResidentCommandResponse {
 }
 
 export interface ResidentAgentMetadata {
+  interrupted?: string;
   format: typeof RESIDENT_HOST_FORMAT;
   rootId: string;
   id: string;

@@ -11,6 +11,7 @@ approvals, agent limits and auditing still apply. No Supervisor connection is ma
 | `{prompt, stepId, machine}` | `supervisor` | `supervisor.start` on a configured hub target |
 | `{prompt, stepId, timeoutMs}` | `omp` | Claim a local launch key and apply a runtime limit |
 | `{prompt, stepId, after}` | `omp` | Wait for local success before dispatch |
+| `{prompt, durable:true, after}` | `residency` | Queue behind a resident prerequisite in the same root |
 | `{prompt, stepId, after, provider:"supervisor"}` | `supervisor` | Schedule a hub job after the previous job terminates |
 
 Only `machine` and `maxCost` automatically select the hub. When migrating, pin
@@ -26,15 +27,27 @@ const review = await execution.run({
   stepId: "migration-review-v1", prompt: "Review the migration", durable: true, timeoutMs: 300000
 });
 const tests = await execution.run({
-  stepId: "migration-tests-v1", after: review.id, prompt: "Run the migration tests", maxTime: "10m"
+  stepId: "migration-tests-v1", after: review.id, durable: true, recoveryRetries: 3,
+  prompt: "Run the migration tests", maxTime: "10m"
 });
 return { owner: tests.owner, id: tests.id };
 ```
 
 - Use either `timeoutMs` or an integer `maxTime` with ms, s, m or h. Limits range from one second to 24 hours and apply to the launched job. The enclosing Fabric call has its own deadline.
-- Local `after` accepts an agent ID or the name of an already launched local step. The call consumes the completion as a foreground wait and stays open until success, using an existing completion promise or a temporary resident status file watcher. An unknown, failed, stopped or timed-out prerequisite blocks launch. Cancellation while waiting leaves the child unclaimed. Retry the child from a new call if the enclosing session ends. Use the hub for unattended scheduling.
-- A local `stepId` requires mesh storage. Reserve 32-character lowercase hex IDs for agents. Fabric reserves `execution/steps/<stepId>` with a version check immediately before launch. A confirmed retry with the same request returns the original agent ID. A changed request fails. A concurrent caller can see a reservation before confirmation. A lost acknowledgement or crash may leave the step reserved. Inspect the existing runs before considering a fresh key. Local reservations prevent blind relaunch and do not guarantee exactly-once execution.
+- Local `after` accepts an agent ID or the name of a local step. When both jobs use durable residency in the same root, the resident host saves the child request in a private pending file and returns a queued handle. You can close the client or cancel the queued child through its handle. Only a successful parent releases the child.
+- When either job uses session residency, the call stays open until the prerequisite succeeds. Cancelling that wait leaves the child unclaimed.
+- If the host exits, reconnect to the same persisted OMP session and project to recover waiting jobs. Fabric installs no boot service. For a prerequisite without a live manager, `recoveryRetries` controls status rechecks (0 to 6, default 3). Delays start at 250 ms and double. An unresolved parent blocks the child. Fabric never repeats an uncertain dispatch. Inspect the original run if its outcome is indeterminate.
+- A local `stepId` requires mesh storage. Reserve 32-character lowercase hex IDs for agents. Fabric reserves `execution/steps/<stepId>` with a version check immediately before launch. A confirmed retry with the same request returns the original agent ID. A changed request fails. A concurrent caller can see a reservation before confirmation. After a lost acknowledgement, replaying the same request confirms the reserved ID if the owner recognizes it. Otherwise the reservation remains in place. Inspect the existing runs before considering a fresh key. Local reservations prevent blind relaunch and do not guarantee exactly-once execution.
 - Session handles require the original manager. Durable handles use the existing resident host. Cleaning up the agent makes its receipt unavailable. The launch ledger stores only a format version, request hash, owner, state and agent ID.
+
+## Completion notifications
+
+Read the `fabric.execution` mesh topic for best-effort `execution.terminal` events.
+Each carries `{version: 1, owner, id, status}`. The ID is an agent ID for keyed local
+jobs and queued resident jobs, or a step ID for Supervisor. Status is `completed`,
+`failed`, `stopped` or `timed_out`. Supervisor publishes when Fabric observes a terminal
+step transition. There is no background hub poller. Check the owner's status when
+reconnecting or when an event is missing.
 
 ## Receipts
 

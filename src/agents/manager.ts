@@ -583,7 +583,9 @@ export class AgentManager {
     return resolveAgentCwd(this.cwd, requestedCwd);
   }
 
-  async spawn(request: AgentRunRequest, signal?: AbortSignal): Promise<AgentHandleInfo> {
+  async spawn(request: AgentRunRequest, signal?: AbortSignal, reservedId?: string): Promise<AgentHandleInfo> {
+    if (reservedId !== undefined && (!/^[a-f0-9]{32}$/.test(reservedId) || this.#runs.has(reservedId)))
+      throw new Error("Invalid or duplicate reserved agent ID");
     if (!this.config.enabled) throw new Error("Agents are disabled in Fabric configuration");
     if (this.#currentDepth >= this.config.maxDepth) {
       throw new Error(`Fabric agent depth limit reached (${this.config.maxDepth})`);
@@ -670,7 +672,7 @@ export class AgentManager {
       release();
       throw error;
     }
-    const id = randomUUID().replaceAll("-", "");
+    const id = reservedId ?? randomUUID().replaceAll("-", "");
     const name = safeName(request.name ?? request.task.split("\n", 1)[0] ?? "Fabric agent");
     const runDirectory = path.join(this.#runRoot, id);
     fs.mkdirSync(runDirectory, { recursive: true });
@@ -905,9 +907,9 @@ export class AgentManager {
     return this.wait(handle.id);
   }
 
-  async wait(id: string): Promise<AgentRunResult> {
+  async wait(id: string, foreground = true): Promise<AgentRunResult> {
     const managed = this.#requireRun(id);
-    managed.background = false;
+    if (foreground) managed.background = false;
     if (!managed.settled) {
       if (!managed.result) throw new Error(`Agent ${id} has no pending result`);
       return managed.result;

@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import { notifyExecution } from "../mesh/execution-events.js";
+import { ResidentDependencies } from "./dependencies.js";
+import type { AgentRunRequest } from "../agents/types.js";
 
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -152,6 +155,7 @@ class ResidentHost {
   readonly #processingPath: string;
   readonly #responsesPath: string;
   readonly #agentsPath: string;
+  readonly #dependencies: ResidentDependencies;
   readonly #deliveryPrefix: string;
   readonly #token = randomUUID();
   #requestTimer: NodeJS.Timeout | undefined;
@@ -266,6 +270,16 @@ class ResidentHost {
         ).catch(() => undefined);
       },
     });
+    this.#dependencies = new ResidentDependencies(config, this.agents,
+      (request, id, signal) => this.#launch(request, id, signal),
+      (id, status) => {
+        void notifyExecution(this.mesh, this.identity, "residency", id, status);
+        void this.lifecycle.publish({
+          source: { id, name: "Dependent agent", kind: "agent", rootId: config.rootId,
+            runner: config.agents.runner, ownerHostId: this.hostId },
+          runId: id, event: status === "stopped" ? "run.stopped" : "run.failed", status,
+        }).catch(() => undefined);
+      });
     const canManageActor = (id: string): boolean | undefined => {
       const participant = this.participants.get(id);
       return participant ? participant.ownerHostId === this.hostId : undefined;
@@ -356,6 +370,7 @@ class ResidentHost {
       this.#acceptControl(command, from, signal));
     await this.participants.start().catch(() => undefined);
     this.lifecycle.start();
+    this.#dependencies.recover();
     await this.#startSupervisorCallbacks();
     this.#requestTimer = setInterval(
       () => void this.#pollRequests().catch(() => undefined),
@@ -382,6 +397,7 @@ class ResidentHost {
     this.#requestTimer = undefined;
     await this.#supervisorCallbacks?.close().catch(() => undefined);
     while (this.#pollingRequests) await delay(10);
+    await this.#dependencies.close();
     await this.participants.quiesce().catch(() => undefined);
     await this.lifecycle.close().catch(() => undefined);
     await this.control.close().catch(() => undefined);
@@ -616,11 +632,51 @@ class ResidentHost {
     } catch {
       // Missing request directory is empty.
     }
-    if (activeActor || activeAgent || pendingRequest || awaitingCallback) {
+    if (this.#dependencies.active || activeActor || activeAgent || pendingRequest || awaitingCallback) {
       this.#idleSince = Date.now();
       return;
     }
     if (Date.now() - this.#idleSince >= IDLE_EXIT_MS) this.onIdle();
+  }
+
+  #validateRequest(request: AgentRunRequest) {
+    if (
+      request.sessionSeed ||
+      request.sessionFile ||
+      request.actorId ||
+      request.actorName ||
+      request.meshRoot ||
+      request.runnerSessionId ||
+      request.systemPrompt ||
+      request.images
+    ) {
+      throw new Error("Durable agents.spawn accepts only its public task and run settings");
+    }
+  }
+
+  async #launch(request: AgentRunRequest, id?: string, signal?: AbortSignal) {
+    this.#validateRequest(request);
+    if (id && (!/^[a-f0-9]{32}$/.test(id) || fs.existsSync(path.join(this.config.residencyRoot, "runs", id, "task.txt"))))
+      throw new Error("Invalid or previously dispatched resident ID");
+    const handle = await this.agents.spawn({ ...request, residency: "durable" }, signal, id);
+    this.agents.detachSignal(handle.id);
+    const runDirectory = this.agents.runDirectory(handle.id);
+    if (!runDirectory) throw new Error(`Resident agent ${handle.id} has no run directory`);
+    const worktreeGitRoot = this.agents.worktreeGitRoot(handle.id);
+    const metadata: ResidentAgentMetadata = {
+      format: RESIDENT_HOST_FORMAT,
+      rootId: this.config.rootId,
+      id: handle.id,
+      runDirectory,
+      handle: { ...handle, residency: "durable" },
+      ...(worktreeGitRoot ? { worktreeGitRoot } : {}),
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    atomicWrite(path.join(this.#agentsPath, `${handle.id}.json`), metadata);
+    if (id) void this.agents.wait(id, false).then(result =>
+      notifyExecution(this.mesh, this.identity, "residency", id, result.status)).catch(() => undefined);
+    return metadata.handle;
   }
 
   async #processRequest(filePath: string): Promise<void> {
@@ -635,44 +691,24 @@ class ResidentHost {
       ) {
         throw new Error("Invalid Fabric residency request");
       }
-      if (command.operation === "spawn") {
-        if (
-          command.request.sessionSeed ||
-          command.request.sessionFile ||
-          command.request.actorId ||
-          command.request.actorName ||
-          command.request.meshRoot ||
-          command.request.runnerSessionId ||
-          command.request.systemPrompt ||
-          command.request.images
-        ) {
-          throw new Error("Durable agents.spawn accepts only its public task and run settings");
-        }
-        const handle = await this.agents.spawn({ ...command.request, residency: "durable" });
-        this.agents.detachSignal(handle.id);
-        const runDirectory = this.agents.runDirectory(handle.id);
-        if (!runDirectory) throw new Error(`Resident agent ${handle.id} has no run directory`);
-        const worktreeGitRoot = this.agents.worktreeGitRoot(handle.id);
-        const metadata: ResidentAgentMetadata = {
-          format: RESIDENT_HOST_FORMAT,
-          rootId: this.config.rootId,
-          id: handle.id,
-          runDirectory,
-          handle: { ...handle, residency: "durable" },
-          ...(worktreeGitRoot ? { worktreeGitRoot } : {}),
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        };
-        atomicWrite(path.join(this.#agentsPath, `${handle.id}.json`), metadata);
+      if (command.operation === "spawn" || command.operation === "reservedSpawn") {
+        this.#validateRequest(command.request);
+        const reserved = command.operation === "reservedSpawn" ? command : undefined;
+        const handle = reserved?.after
+          ? this.#dependencies.enqueue(command.request, reserved.reservedId, reserved.after, reserved.recoveryRetries ?? 3)
+          : await this.#launch(command.request, reserved?.reservedId);
         response = {
           format: RESIDENT_HOST_FORMAT,
           requestId,
           ok: true,
-          handle: metadata.handle,
+          handle,
           completedAt: Date.now(),
         };
+      } else if (command.operation === "cancelPending") {
+        await this.#dependencies.cancel(command.id);
+        response = { format: RESIDENT_HOST_FORMAT, requestId, ok: true, completedAt: Date.now() };
       } else if (command.operation === "foreground") {
-        this.agents.markForeground(command.id);
+        if (!this.#dependencies.foreground(command.id)) this.agents.markForeground(command.id);
         response = {
           format: RESIDENT_HOST_FORMAT,
           requestId,

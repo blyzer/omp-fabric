@@ -103,7 +103,8 @@ const spawnSchema = {
   properties: {
     ...runProperties, residency: residencySchema,
     stepId: { type: "string", description: "Project-unique local launch key. Replays return the original handle." },
-    after: { type: "string", description: "Wait for successful completion of a local step or agent ID before launch." },
+    after: { type: "string", description: "Require successful completion of a local step or agent ID. Durable pairs queue on the resident host." },
+    recoveryRetries: { type: "integer", minimum: 0, maximum: 6, description: "Retries to observe prerequisite status after resident host restart. Never relaunches the job." },
   },
 };
 
