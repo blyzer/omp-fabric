@@ -867,6 +867,7 @@ export class FabricExecutionService {
         {
           timeoutMs: effectiveTimeoutMs,
           memoryLimitBytes: this.config.executor.memoryLimitBytes,
+          prepareNext: this.config.executor.prepareSandbox,
           maxLogChars: this.config.executor.maxOutputChars,
           minimumTimeoutMsForHostCall,
           ...(checked.javascript ? { transpiledCode: checked.javascript } : {}),

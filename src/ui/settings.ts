@@ -1394,6 +1394,10 @@ export const buildFabricSettingsItems = (
             description: "Use Fabric for supported omp.bash worktree additions. Disable to use the active Bash override or OMP Bash. Agent worktrees are unaffected.",
             values: BOOLEANS,
           }),
+          setting("executor.prepareSandbox", "Prepare next sandbox", config.executor.prepareSandbox ? "true" : "false", {
+            description: "Set up one QuickJS sandbox ahead of the next fabric_exec, to start it sooner. Keeps that sandbox in memory. Each execution still gets its own. No effect on the process runtimes.",
+            values: BOOLEANS,
+          }),
           setting("executor.autoBackground", "Auto-background", config.executor.autoBackground ? "true" : "false", {
             description:
               "Let OMP hand a long omp.bash call to a background job when input arrives mid-flight. The program then receives a job notice where the command output would have been, so prefer async: true and omp.wait() over enabling this. Takes effect in the next session.",
