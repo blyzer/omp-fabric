@@ -1454,7 +1454,7 @@ const loadSetup = (prepared: Prepared): void => {
  * nothing else, and it serves one execution like any other context.
  */
 let spare: Prepared | undefined;
-let refilling = false;
+let pendingRefill: ReturnType<typeof setImmediate> | undefined;
 
 const discard = (prepared: Prepared): void => {
   if (prepared.setup) (prepared.setup.error ?? prepared.setup.value).dispose();
@@ -1470,10 +1470,9 @@ const takeSpare = (memoryLimitBytes: number): Prepared | undefined => {
 };
 
 const refill = (module: QuickJsModule, memoryLimitBytes: number): void => {
-  if (refilling || spare) return;
-  refilling = true;
-  setImmediate(() => {
-    refilling = false;
+  if (pendingRefill || spare) return;
+  pendingRefill = setImmediate(() => {
+    pendingRefill = undefined;
     if (spare) return;
     let made: Prepared | undefined;
     try {
@@ -1548,8 +1547,11 @@ export class QuickJsRuntime {
       interruptedByDeadline = true;
       return true;
     };
-    if (options.prepareNext === false && spare) {
-      discard(spare);
+    if (options.prepareNext === false) {
+      // Also a context that the last execution asked for and that is not made yet.
+      clearImmediate(pendingRefill);
+      pendingRefill = undefined;
+      if (spare) discard(spare);
       spare = undefined;
     }
     const prepared = (options.prepareNext ? takeSpare(options.memoryLimitBytes) : undefined)
@@ -1709,12 +1711,21 @@ export class QuickJsRuntime {
       let setupResult: any = prepared.setup;
       if (!setupResult.error) {
         setupResult.value.dispose();
-        const begin = context.getProp(context.global, "__fabricBegin");
-        const payloads = jsonHandle(context, jsonObject, jsonParse, options.payloads ?? {});
-        const proxyNames = jsonHandle(context, jsonObject, jsonParse, options.proxyNames ?? {});
-        const tokenBudget = context.newNumber(options.tokenBudget ?? Number.POSITIVE_INFINITY);
-        setupResult = context.callFunction(begin, context.undefined, payloads, proxyNames, tokenBudget);
-        for (const handle of [begin, payloads, proxyNames, tokenBudget]) handle.dispose();
+        // Every handle is released, also when a value does not fit in memory: one left over keeps the context alive.
+        const handles: any[] = [];
+        const hold = (handle: any): any => {
+          handles.push(handle);
+          return handle;
+        };
+        try {
+          const begin = hold(context.getProp(context.global, "__fabricBegin"));
+          const payloads = hold(jsonHandle(context, jsonObject, jsonParse, options.payloads ?? {}));
+          const proxyNames = hold(jsonHandle(context, jsonObject, jsonParse, options.proxyNames ?? {}));
+          const tokenBudget = hold(context.newNumber(options.tokenBudget ?? Number.POSITIVE_INFINITY));
+          setupResult = context.callFunction(begin, context.undefined, payloads, proxyNames, tokenBudget);
+        } finally {
+          for (const handle of handles) handle.dispose();
+        }
       }
       if (setupResult.error) {
         const deadlineExceeded = interruptedByDeadline || Date.now() > executionDeadlineAt;

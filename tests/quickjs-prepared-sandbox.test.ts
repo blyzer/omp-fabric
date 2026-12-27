@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_FABRIC_CONFIG, normalizeFabricConfig } from "../src/config.js";
 import { ActionRegistry } from "../src/core/action-registry.js";
 import { FabricExecutionService } from "../src/execution-service.js";
@@ -95,6 +95,34 @@ describe("prepared QuickJS sandbox", () => {
     await refilled();
     expect(result.success).toBe(true);
     expect(hasPreparedSandbox()).toBe(on);
+  });
+
+  it.each([false, true])("frees the sandbox when the values do not fit in memory (prepareNext: %s)", async (prepareNext) => {
+    // A context that cannot be freed aborts inside the WebAssembly module, which says so on stderr.
+    vi.resetModules();
+    const printed = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const fresh = await import("../src/runtime/quickjs-runtime.js");
+      const result = await new fresh.QuickJsRuntime().execute("return 1;", async () => null, {
+        timeoutMs: 10_000,
+        memoryLimitBytes: 8 * 1024 * 1024,
+        payloads: { large: "x".repeat(8_000_000) },
+        prepareNext,
+      });
+      await refilled();
+      expect(result.error).toContain("memory");
+      expect(printed.mock.calls.flat().join("\n")).not.toContain("Aborted");
+    } finally {
+      printed.mockRestore();
+    }
+  });
+
+  it("is not made when turned off before it was ready", async () => {
+    await run("return 0;", { prepareNext: false });
+    await run("return 0;", { prepareNext: true });
+    await run("return 1;", { prepareNext: false });
+    await refilled();
+    expect(hasPreparedSandbox()).toBe(false);
   });
 
   it("is on unless the configuration turns it off", () => {
