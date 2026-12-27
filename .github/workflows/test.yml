@@ -23,6 +23,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
+        # Bun 1.5.0 cannot import @oh-my-pi/pi-coding-agent 19.2.1 (streamSimple in its legacy shim).
+        with:
+          bun-version: 1.4.4
       - name: Install ripgrep
         # OMP's grep tool downloads rg on first use when it is absent; on shared
         # runners that ad-hoc GitHub Releases download is rate-limited, so
