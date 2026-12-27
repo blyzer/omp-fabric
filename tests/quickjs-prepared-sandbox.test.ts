@@ -125,6 +125,14 @@ describe("prepared QuickJS sandbox", () => {
     expect(hasPreparedSandbox()).toBe(false);
   });
 
+  it.each([false, true])("starts with more names than one call takes arguments (prepareNext: %s)", async (prepareNext) => {
+    const names = Array.from({ length: 70_000 }, (_, index) => `tool${index}`);
+    const servers = Object.fromEntries(names.map((name) => [name, []]));
+    const result = await run("return 1;", { proxyNames: { extensions: names, mcp: servers }, prepareNext });
+    expect(result.error).toBeUndefined();
+    expect(result.value).toBe(1);
+  });
+
   it("is on unless the configuration turns it off", () => {
     expect(DEFAULT_FABRIC_CONFIG.executor.prepareSandbox).toBe(true);
     expect(normalizeFabricConfig({ executor: { prepareSandbox: false } }).executor.prepareSandbox).toBe(false);

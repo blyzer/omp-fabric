@@ -1350,11 +1350,12 @@ const __begin = (payloads, names, budget) => {
   for (const key of payloads === __payloads ? [] : Object.keys(payloads)) {
     Object.defineProperty(__payloads, key, { value: payloads[key], writable: true, enumerable: true, configurable: true });
   }
-  __extensionNames.push(...__nameList(names.extensions));
+  // One push per name: a spread stops at the limit on arguments to one call.
+  for (const name of __nameList(names.extensions)) __extensionNames.push(name);
   if (names.mcp && typeof names.mcp === "object") {
     for (const server of Object.keys(names.mcp)) __mcpServerTools[server] = __nameList(names.mcp[server]);
   }
-  __mcpNames.push(...Object.keys(__mcpServerTools).sort());
+  for (const server of Object.keys(__mcpServerTools).sort()) __mcpNames.push(server);
   if (Number.isFinite(budget)) __workflowBudgetTotal = Math.max(0, budget);
 };
 if (__deferred) globalThis.__fabricBegin = __begin;
