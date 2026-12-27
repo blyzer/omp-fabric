@@ -52,6 +52,8 @@ interface FabricExecutorConfig {
   maxNestedResultChars: number;
   resultFormat: FabricResultFormat;
   interceptWorktreeAdd: boolean;
+  /** Keep one QuickJS sandbox ready, set up, for the next fabric_exec. */
+  prepareSandbox: boolean;
   autoBackground: boolean;
 }
 
@@ -477,6 +479,7 @@ export const DEFAULT_FABRIC_CONFIG: FabricConfig = {
     maxNestedResultChars: 2_000_000,
     resultFormat: "auto",
     interceptWorktreeAdd: true,
+    prepareSandbox: true,
     autoBackground: false,
   },
   approvals: {
@@ -1041,6 +1044,7 @@ export const normalizeFabricConfig = (input: Record<string, unknown>): FabricCon
         DEFAULT_FABRIC_CONFIG.executor.resultFormat,
       ),
       interceptWorktreeAdd: booleanValue(executor.interceptWorktreeAdd, DEFAULT_FABRIC_CONFIG.executor.interceptWorktreeAdd),
+      prepareSandbox: booleanValue(executor.prepareSandbox, DEFAULT_FABRIC_CONFIG.executor.prepareSandbox),
       autoBackground: booleanValue(executor.autoBackground, DEFAULT_FABRIC_CONFIG.executor.autoBackground),
     },
     approvals: {

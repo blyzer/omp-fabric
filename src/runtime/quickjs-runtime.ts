@@ -34,6 +34,11 @@ export interface FabricSandboxOptions {
   proxyNames?: FabricGuestProxyNames;
   tokenBudget?: number;
   signal?: AbortSignal;
+  /**
+   * `true` takes the context prepared by an earlier execution and prepares one for the next.
+   * `false` drops any that is waiting. Left out, the waiting context is not touched.
+   */
+  prepareNext?: boolean;
   minimumTimeoutMsForHostCall?(
     ref: string,
     args: Record<string, unknown>,
@@ -454,7 +459,10 @@ globalThis.omp = new Proxy({}, {
     };
   },
 });
-const __payloads = (typeof globalThis["payloads"] === "object" && globalThis["payloads"] !== null) ? globalThis["payloads"] : {};
+// A host that prepares the context ahead of the call sets __fabricDeferred and calls __fabricBegin later.
+const __deferred = globalThis.__fabricDeferred === true;
+delete globalThis.__fabricDeferred;
+const __payloads = !__deferred && typeof globalThis["payloads"] === "object" && globalThis["payloads"] !== null ? globalThis["payloads"] : {};
 globalThis["payloads"] = new Proxy(__payloads, {
   get(target, property) {
     if (typeof property === "symbol") return undefined;
@@ -619,11 +627,8 @@ const __memoryWalk = async (args, visitor) => {
   }
 };
 
-const __proxyNames = (() => {
-  const raw = globalThis.__fabricProxyNames;
-  delete globalThis.__fabricProxyNames;
-  return raw && typeof raw === "object" ? raw : {};
-})();
+const __extensionNames = [];
+const __mcpNames = [];
 const __nameList = (value) =>
   Array.isArray(value) ? value.filter((name) => typeof name === "string") : [];
 const __lazyNamespace = (names, resolve, local = {}) => new Proxy(local, {
@@ -698,7 +703,7 @@ const __mcpAlias = (name) => {
   const available = __mcpServerTools[best] || [];
   return { server: best, tool: __resolveToolName(available, rest.slice(bestEnd)) };
 };
-const __extensionBase = __providerProxy("extensions", {}, __nameList(__proxyNames.extensions));
+const __extensionBase = __providerProxy("extensions", {}, __extensionNames);
 globalThis.extensions = new Proxy(__extensionBase, {
   get(target, property) {
     if (typeof property === "symbol") return target[property];
@@ -1102,14 +1107,7 @@ globalThis.mesh = Object.freeze({
 // dispatch — but guestTypeDeclarations renders per-server argument types from
 // the live descriptor cache (runtime/dynamic-guest-types.ts), so known tools
 // fail type-check on argument-shape mistakes before this proxy ever runs.
-const __mcpServerTools = (() => {
-  const raw = __proxyNames.mcp;
-  const out = {};
-  if (raw && typeof raw === "object") {
-    for (const server of Object.keys(raw)) out[server] = __nameList(raw[server]);
-  }
-  return out;
-})();
+const __mcpServerTools = {};
 const __mcpManagement = {
   servers: () => __call("mcp.$servers", {}),
   reload: () => __call("mcp.$reload", {}),
@@ -1125,7 +1123,7 @@ const __resolveToolName = (available, requested) => {
   return matches.length === 1 ? matches[0] : wanted;
 };
 globalThis.mcp = __lazyNamespace(
-  Object.keys(__mcpServerTools).sort(),
+  __mcpNames,
   (server) => __lazyNamespace(
     __mcpServerTools[server] ? __mcpServerTools[server].slice().sort() : [],
     (tool) => (args = {}) => {
@@ -1136,9 +1134,7 @@ globalThis.mcp = __lazyNamespace(
   __mcpManagement,
 );
 let __workflowSpentTokens = 0;
-const __workflowBudgetTotal = Number.isFinite(globalThis.__fabricTokenBudget)
-  ? Math.max(0, globalThis.__fabricTokenBudget)
-  : Number.POSITIVE_INFINITY;
+let __workflowBudgetTotal = Number.POSITIVE_INFINITY;
 const __recordAgentUsage = (result) => {
   const usage = result && result.usage;
   if (usage) __workflowSpentTokens += Number(usage.input || 0) + Number(usage.output || 0);
@@ -1267,7 +1263,7 @@ globalThis.workflow = Object.freeze({
   event: (args) => __call("fabric.$event", args),
   log: (...values) => print(...values),
   budget: Object.freeze({
-    total: __workflowBudgetTotal,
+    get total() { return __workflowBudgetTotal; },
     spent: () => __workflowSpentTokens,
     remaining: () => Math.max(0, __workflowBudgetTotal - __workflowSpentTokens),
   }),
@@ -1349,6 +1345,24 @@ for (const name of ["TextEncoder", "TextDecoder", "atob", "btoa", "URL", "URLSea
     configurable: true,
   });
 }
+const __begin = (payloads, names, budget) => {
+  delete globalThis.__fabricBegin;
+  for (const key of payloads === __payloads ? [] : Object.keys(payloads)) {
+    Object.defineProperty(__payloads, key, { value: payloads[key], writable: true, enumerable: true, configurable: true });
+  }
+  __extensionNames.push(...__nameList(names.extensions));
+  if (names.mcp && typeof names.mcp === "object") {
+    for (const server of Object.keys(names.mcp)) __mcpServerTools[server] = __nameList(names.mcp[server]);
+  }
+  __mcpNames.push(...Object.keys(__mcpServerTools).sort());
+  if (Number.isFinite(budget)) __workflowBudgetTotal = Math.max(0, budget);
+};
+if (__deferred) globalThis.__fabricBegin = __begin;
+else {
+  const names = globalThis.__fabricProxyNames;
+  delete globalThis.__fabricProxyNames;
+  __begin(__payloads, names && typeof names === "object" ? names : {}, globalThis.__fabricTokenBudget);
+}
 })();
 `;
 
@@ -1408,6 +1422,79 @@ const disposeQuickJsContext = (context: any): void => {
   }
 };
 
+interface Prepared {
+  context: any;
+  memoryLimitBytes: number;
+  slot: { host?: any; sync?: any; print?: any };
+  /** The setup script's result, once it has run. */
+  setup?: any;
+}
+
+/** A context with the host functions on it. They forward to whatever the call that takes it puts in `slot`. */
+const createContext = (module: QuickJsModule, memoryLimitBytes: number): Prepared => {
+  const context = module.newContext();
+  context.runtime.setMemoryLimit(memoryLimitBytes);
+  context.runtime.setMaxStackSize(QUICKJS_MAX_STACK_SIZE_BYTES);
+  const slot: Prepared["slot"] = {};
+  for (const [name, key] of [["__fabricHostCall", "host"], ["__fabricSync", "sync"], ["print", "print"]] as const) {
+    const fn = context.newFunction(name, (...handles: any[]) => slot[key]?.(...handles));
+    context.setProp(context.global, name, fn);
+    fn.dispose();
+  }
+  context.setProp(context.global, "__fabricDeferred", context.true);
+  return { context, memoryLimitBytes, slot };
+};
+
+const loadSetup = (prepared: Prepared): void => {
+  prepared.setup = prepared.context.evalCode(GUEST_SETUP, "omp-fabric-setup.js");
+};
+
+/**
+ * One context made after an execution, for the next one. It has run the setup script and
+ * nothing else, and it serves one execution like any other context.
+ */
+let spare: Prepared | undefined;
+let refilling = false;
+
+const discard = (prepared: Prepared): void => {
+  if (prepared.setup) (prepared.setup.error ?? prepared.setup.value).dispose();
+  disposeQuickJsContext(prepared.context);
+};
+
+const takeSpare = (memoryLimitBytes: number): Prepared | undefined => {
+  const found = spare;
+  spare = undefined;
+  if (!found || found.memoryLimitBytes === memoryLimitBytes) return found;
+  discard(found);
+  return undefined;
+};
+
+const refill = (module: QuickJsModule, memoryLimitBytes: number): void => {
+  if (refilling || spare) return;
+  refilling = true;
+  setImmediate(() => {
+    refilling = false;
+    if (spare) return;
+    let made: Prepared | undefined;
+    try {
+      made = createContext(module, memoryLimitBytes);
+      loadSetup(made);
+      if (made.setup.error) discard(made);
+      else spare = made;
+    } catch {
+      // The next execution makes its own context and reports what goes wrong there.
+      try {
+        if (made) discard(made);
+      } catch {
+        // Nothing more can be done with a context that cannot be disposed.
+      }
+    }
+  });
+};
+
+/** Whether a context is waiting for the next execution. */
+export const hasPreparedSandbox = (): boolean => spare !== undefined;
+
 export class QuickJsRuntime {
   async execute(
     code: string,
@@ -1451,22 +1538,27 @@ export class QuickJsRuntime {
       };
     }
     const module = await quickJsModule();
-    const context = module.newContext();
-    const runtime = context.runtime;
-    const jsonObject = context.getProp(context.global, "JSON");
-    const jsonParse = context.getProp(jsonObject, "parse");
     const executionStartedAt = Date.now();
     let effectiveTimeoutMs = options.timeoutMs;
     let executionDeadlineAt = executionStartedAt + effectiveTimeoutMs;
     let interruptedByDeadline = false;
-    runtime.setMemoryLimit(options.memoryLimitBytes);
-    runtime.setMaxStackSize(QUICKJS_MAX_STACK_SIZE_BYTES);
-    runtime.setInterruptHandler(() => {
+    const interrupt = (): boolean => {
       if (options.signal?.aborted === true) return true;
       if (Date.now() <= executionDeadlineAt) return false;
       interruptedByDeadline = true;
       return true;
-    });
+    };
+    if (options.prepareNext === false && spare) {
+      discard(spare);
+      spare = undefined;
+    }
+    const prepared = (options.prepareNext ? takeSpare(options.memoryLimitBytes) : undefined)
+      ?? createContext(module, options.memoryLimitBytes);
+    const context = prepared.context;
+    const runtime = context.runtime;
+    runtime.setInterruptHandler(interrupt);
+    const jsonObject = context.getProp(context.global, "JSON");
+    const jsonParse = context.getProp(jsonObject, "parse");
     const logs: string[] = [];
     const maxLogChars = options.maxLogChars ?? 100_000;
     let logChars = 0;
@@ -1534,8 +1626,7 @@ export class QuickJsRuntime {
     };
 
     try {
-      const hostFunction = context.newFunction(
-        "__fabricHostCall",
+      prepared.slot.host =
         (referenceHandle: any, argsHandle: any) => {
           const reference = context.getString(referenceHandle);
           const dumpedArgs = context.dump(argsHandle);
@@ -1590,24 +1681,17 @@ export class QuickJsRuntime {
           hostTasks.add(task);
           void task.finally(() => hostTasks.delete(task));
           return promise.handle;
-        },
-      );
-      context.setProp(context.global, "__fabricHostCall", hostFunction);
-      hostFunction.dispose();
+        };
 
-      const syncFunction = context.newFunction(
-        "__fabricSync",
+      prepared.slot.sync =
         (operationHandle: any, argsHandle: any) => {
           const operation = context.getString(operationHandle);
           return context.newString(
             operation === "source" ? GUEST_WEB_GLOBALS_SOURCE : fabricSyncCall(operation, context.getString(argsHandle)),
           );
-        },
-      );
-      context.setProp(context.global, "__fabricSync", syncFunction);
-      syncFunction.dispose();
+        };
 
-      const printFunction = context.newFunction("print", (...handles: any[]) => {
+      prepared.slot.print = (...handles: any[]) => {
         if (logsTruncated) return;
         const line = handles.map((handle) => formatValue(context.dump(handle))).join(" ");
         const remaining = maxLogChars - logChars;
@@ -1619,26 +1703,19 @@ export class QuickJsRuntime {
         }
         logs.push(line);
         logChars += line.length;
-      });
-      context.setProp(context.global, "print", printFunction);
-      printFunction.dispose();
+      };
 
-      const payloads = jsonHandle(context, jsonObject, jsonParse, options.payloads ?? {});
-      context.setProp(context.global, "payloads", payloads);
-      payloads.dispose();
-      const proxyNames = jsonHandle(
-        context,
-        jsonObject,
-        jsonParse,
-        options.proxyNames ?? {},
-      );
-      context.setProp(context.global, "__fabricProxyNames", proxyNames);
-      proxyNames.dispose();
-      const tokenBudget = context.newNumber(options.tokenBudget ?? Number.POSITIVE_INFINITY);
-      context.setProp(context.global, "__fabricTokenBudget", tokenBudget);
-      tokenBudget.dispose();
-
-      const setupResult = context.evalCode(GUEST_SETUP, "omp-fabric-setup.js");
+      if (!prepared.setup) loadSetup(prepared);
+      let setupResult: any = prepared.setup;
+      if (!setupResult.error) {
+        setupResult.value.dispose();
+        const begin = context.getProp(context.global, "__fabricBegin");
+        const payloads = jsonHandle(context, jsonObject, jsonParse, options.payloads ?? {});
+        const proxyNames = jsonHandle(context, jsonObject, jsonParse, options.proxyNames ?? {});
+        const tokenBudget = context.newNumber(options.tokenBudget ?? Number.POSITIVE_INFINITY);
+        setupResult = context.callFunction(begin, context.undefined, payloads, proxyNames, tokenBudget);
+        for (const handle of [begin, payloads, proxyNames, tokenBudget]) handle.dispose();
+      }
       if (setupResult.error) {
         const deadlineExceeded = interruptedByDeadline || Date.now() > executionDeadlineAt;
         if (deadlineExceeded) timedOut = true;
@@ -1801,6 +1878,7 @@ export class QuickJsRuntime {
       jsonParse.dispose();
       jsonObject.dispose();
       disposeQuickJsContext(context);
+      if (options.prepareNext) refill(module, options.memoryLimitBytes);
     }
   }
 }

@@ -62,6 +62,7 @@ where absent values do not participate. Orchestration programs (`agents.run` / `
     "maxOutputChars": 100000,
     "maxNestedResultChars": 2000000,
     "interceptWorktreeAdd": true,
+    "prepareSandbox": true,
     "resultFormat": "auto"
   },
   "approvals": {
@@ -185,6 +186,12 @@ where absent values do not participate. Orchestration programs (`agents.run` / `
   }
 }
 ```
+
+## Prepared sandbox
+
+With the `quickjs` runtime, Fabric sets up the sandbox for the next `fabric_exec` after one finishes, so that the next starts sooner. Every execution still gets its own context: a prepared one has run Fabric's setup script and nothing else, and is used once. A call that follows the last one immediately finds none and sets up its own, as before.
+
+The prepared context stays in memory until it is used, and setting it up runs on the main thread just after a call. It is not counted against the next call's `timeoutMs`. Set `executor.prepareSandbox` to `false` to turn this off. The process runtimes are unaffected.
 
 ## Bash worktree creation
 
