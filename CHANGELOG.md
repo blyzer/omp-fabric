@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- The supported OMP host range is now 19.2.1 to 19.4.9. OMP 19.4.10 removed the `async.enabled` setting that Fabric imports.
+
 ### Added
 
 - `executor.prepareSandbox` (default on): with the `quickjs` runtime, the sandbox for the next `fabric_exec` is set up after one finishes. Each execution still gets its own context.
